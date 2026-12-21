@@ -76,11 +76,11 @@ fun CredentialPinPad(
                     for (i in 0 until 3) {
                         Row(horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)) {
                             for (j in 1..3) {
-                                val digit = digitMap[(i * 3) + j]
+                                val position = (i * 3) + j
                                 DigitButton(
-                                    digit = digit,
+                                    digit = digitMap[position],
                                     isInputEnabled = isInputEnabled,
-                                    onClicked = { onDigitClick(digit.toString()) },
+                                    onClicked = { digit -> onDigitClick(digit.toString()) },
                                     onPointerDown = {}, // Hook up haptics here if needed
                                     scaling = { 1f },
                                     isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -90,7 +90,7 @@ fun CredentialPinPad(
                                         if (focusAnythingOnBouncer2()) {
                                             Modifier.onFocusChanged {
                                                 onButtonFocusChanged(
-                                                    PinBouncerButton.Digit(digit),
+                                                    PinBouncerButton.Digit(position),
                                                     it.isFocused,
                                                 )
                                             }
@@ -146,7 +146,7 @@ fun CredentialPinPad(
                                 if (focusAnythingOnBouncer2()) {
                                     Modifier.onFocusChanged {
                                         onButtonFocusChanged(
-                                            PinBouncerButton.Digit(digitMap[0]),
+                                            PinBouncerButton.Digit(0),
                                             it.isFocused,
                                         )
                                     }

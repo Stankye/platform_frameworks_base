@@ -7468,6 +7468,10 @@ public final class Settings {
                 "lockscreen_scramble_pin_layout";
         @Hide
         @Protected(read = KnownSystemPackage.SYSTEM_UI, readWrite = KnownSystemPackage.SETTINGS)
+        public static final String SCRAMBLE_PIN_LAYOUT_PRIMARY_PER_DIGIT =
+                "lockscreen_scramble_pin_layout_per_digit";
+        @Hide
+        @Protected(read = KnownSystemPackage.SYSTEM_UI, readWrite = KnownSystemPackage.SETTINGS)
         public static final String SCRAMBLE_PIN_LAYOUT_SECONDARY =
                 "lockscreen_scramble_pin_layout_secondary";
 

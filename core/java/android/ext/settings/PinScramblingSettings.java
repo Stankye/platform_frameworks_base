@@ -9,6 +9,9 @@ public class PinScramblingSettings {
     public static final BoolSetting PRIMARY_PIN = new BoolSetting(
             Setting.Scope.PER_USER, Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, false);
 
+    public static final BoolSetting PRIMARY_PIN_PER_DIGIT = new BoolSetting(
+            Setting.Scope.PER_USER, Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY_PER_DIGIT, false);
+
     public static final BoolSetting SIM_PIN = new BoolSetting(
             Setting.Scope.PER_USER, Settings.Secure.SCRAMBLE_SIM_PIN_LAYOUT,
             // inherit lockscreen PIN setting by default

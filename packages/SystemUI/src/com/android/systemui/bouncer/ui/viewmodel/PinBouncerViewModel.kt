@@ -54,7 +54,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlin.random.Random
 import kotlin.random.asKotlinRandom
 
 /** Holds UI state and handles user input for the PIN code bouncer UI. */
@@ -122,16 +121,14 @@ constructor(
             interactor.hintedPinLength
         }
 
-    private val secureRandom: Random = java.security.SecureRandom().asKotlinRandom()
-
-    val digitMap: IntArray = run {
-        val map = IntArray(10) { i -> i }
-        val userId = selectedUserInteractor.getSelectedUserId()
-        if (isPinScramblingEnabled(applicationContext, authenticationMethod, userId)) {
-            map.shuffle(secureRandom)
-        }
-        map
-    }
+    private val keypad =
+        PinPadDigits(
+            applicationContext,
+            selectedUserInteractor.getSelectedUserId(),
+            authenticationMethod,
+        )
+    val digitMap: IntArray
+        get() = keypad.digits
 
     private val mutablePinInput = MutableStateFlow(PinInputViewModel.empty())
 
@@ -284,13 +281,16 @@ constructor(
         val maxInputLength = hintedPinLength.value ?: Int.MAX_VALUE
         if (pinInput.getPin().size < maxInputLength) {
             mutablePinInput.value = pinInput.append(input)
+            keypad.onEdit()
             tryAuthenticate(useAutoConfirm = true)
         }
     }
 
     /** Notifies that the user clicked the backspace button. */
     fun onBackspaceButtonClicked() {
+        if (mutablePinInput.value.isEmpty()) return
         mutablePinInput.value = mutablePinInput.value.deleteLast()
+        keypad.onEdit()
     }
 
     fun onBackspaceButtonPressed() {
@@ -302,7 +302,9 @@ constructor(
     /** Notifies that the user long-pressed the backspace button. */
     fun onBackspaceButtonLongPressed() {
         bouncerHapticPlayer.playDeleteKeyLongPressedFeedback()
+        if (mutablePinInput.value.isEmpty()) return
         clearInput()
+        keypad.onEdit()
     }
 
     /** Notifies that the user clicked the "enter" button. */
@@ -356,7 +358,7 @@ constructor(
                 if (focusAnythingOnBouncer2()) {
                     val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
                     if (focusedDigitButton != null) {
-                        onPinButtonClicked(focusedDigitButton.digit)
+                        onPinButtonClicked(digitMap[focusedDigitButton.position])
                     } else if (focusedButton is PinBouncerButton.Backspace) {
                         onBackspaceButtonClicked()
                     } else {
@@ -493,22 +495,35 @@ constructor(
     private data object OnAuthenticateButtonClickedForSim : Request
 }
 
-private fun isPinScramblingEnabled(
+/** The lock screen and device credential prompt use the same primary PIN settings. */
+internal class PinPadDigits(
     context: Context,
-    authenticationMethod: AuthenticationMethodModel,
     userId: Int,
-): Boolean {
-    val setting = when (authenticationMethod) {
-        AuthenticationMethodModel.Pin ->
-            PinScramblingSettings.PRIMARY_PIN
-        AuthenticationMethodModel.BiometricSecondFactorPin ->
-            PinScramblingSettings.SECONDARY_PIN
-        AuthenticationMethodModel.Sim ->
-            PinScramblingSettings.SIM_PIN
-        else ->
-            return false
+    method: AuthenticationMethodModel = AuthenticationMethodModel.Pin,
+) {
+    private val secureRandom = java.security.SecureRandom().asKotlinRandom()
+    private val scramble =
+        when (method) {
+            AuthenticationMethodModel.Pin -> PinScramblingSettings.PRIMARY_PIN.get(context, userId)
+            AuthenticationMethodModel.BiometricSecondFactorPin ->
+                PinScramblingSettings.SECONDARY_PIN.get(context, userId)
+            AuthenticationMethodModel.Sim -> PinScramblingSettings.SIM_PIN.get(context, userId)
+            else -> false
+        }
+    private val perDigit =
+        scramble &&
+            method == AuthenticationMethodModel.Pin &&
+            PinScramblingSettings.PRIMARY_PIN_PER_DIGIT.get(context, userId)
+
+    var digits by mutableStateOf(newDigits())
+        private set
+
+    private fun newDigits() = IntArray(10) { it }.also { if (scramble) it.shuffle(secureRandom) }
+
+    fun onEdit() {
+        // Replace the array so taps on the previous layout can be discarded.
+        if (perDigit) digits = newDigits()
     }
-    return setting.get(context, userId)
 }
 
 /** Appearance of pin-pad action buttons. */
@@ -525,7 +540,7 @@ enum class ActionButtonAppearance {
 
 /** Represents a button on the PIN pad of the PinBouncer. */
 sealed interface PinBouncerButton {
-    data class Digit(val digit: Int) : PinBouncerButton
+    data class Digit(val position: Int) : PinBouncerButton
 
     class Backspace : PinBouncerButton
 

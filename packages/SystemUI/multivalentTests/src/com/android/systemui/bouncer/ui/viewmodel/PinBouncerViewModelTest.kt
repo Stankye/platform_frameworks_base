@@ -18,6 +18,7 @@ package com.android.systemui.bouncer.ui.viewmodel
 
 import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
+import android.provider.Settings
 import android.view.KeyEvent.KEYCODE_0
 import android.view.KeyEvent.KEYCODE_4
 import android.view.KeyEvent.KEYCODE_A
@@ -94,6 +95,44 @@ class PinBouncerViewModelTest : SysuiTestCase() {
         overrideResource(R.string.keyguard_enter_your_pin, ENTER_YOUR_PIN)
         overrideResource(R.string.kg_wrong_pin, WRONG_PIN)
         underTest.activateIn(kosmos.testScope)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FOCUS_ANYTHING_ON_BOUNCER_2)
+    fun perDigitShuffle_requiresBothSettingsAndKeepsFocusOnTheSameSlot() {
+        val userId = kosmos.selectedUserInteractor.getSelectedUserId()
+        fun set(key: String, value: Int) {
+            Settings.Secure.putIntForUser(context.contentResolver, key, value, userId)
+        }
+
+        for (scramble in 0..1) {
+            for (perDigit in 0..1) {
+                set(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, scramble)
+                set(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY_PER_DIGIT, perDigit)
+                val model =
+                    kosmos.pinBouncerViewModelFactory.create(
+                        isInputEnabled = { true },
+                        onIntentionalUserInput = {},
+                        authenticationMethod = AuthenticationMethodModel.Pin,
+                        bouncerHapticPlayer = kosmos.bouncerHapticPlayer,
+                    )
+                val first = model.digitMap
+                model.onBackspaceButtonClicked()
+                assertThat(model.digitMap).isSameInstanceAs(first)
+                model.onButtonFocusChanged(PinBouncerButton.Digit(0), true)
+                val entered = mutableListOf<Int>()
+                repeat(2) {
+                    val previous = model.digitMap
+                    entered.add(previous[0])
+                    model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER)
+                    model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+                    // A new shuffle can produce the same permutation by chance.
+                    assertThat(model.digitMap !== previous).isEqualTo(scramble == 1 && perDigit == 1)
+                }
+                assertThat(model.pinInput.value.getPin()).isEqualTo(entered)
+                assertThat(model.digitMap.sorted()).isEqualTo((0..9).toList())
+            }
+        }
     }
 
     @Test

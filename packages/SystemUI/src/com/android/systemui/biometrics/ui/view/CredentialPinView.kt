@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.android.systemui.Flags.focusAnythingOnBouncer2
 import com.android.systemui.bouncer.ui.viewmodel.ActionButtonAppearance
 import com.android.systemui.bouncer.ui.viewmodel.PinBouncerButton
+import com.android.systemui.bouncer.ui.viewmodel.PinPadDigits
 import com.android.systemui.res.R
 import kotlinx.coroutines.launch
 
@@ -64,7 +65,7 @@ fun CredentialPinView(
     onSuccess: (ByteArray) -> Unit,
     onPinPress: () -> Unit,
     isVisible: Boolean,
-    digitMap: IntArray,
+    userId: Int,
     isPinEnhancedPrivacyEnabled: Boolean,
     error: String = "",
     isKeyboardConnected: Boolean = false,
@@ -79,6 +80,8 @@ fun CredentialPinView(
 
     val view = LocalView.current
     val context = LocalContext.current
+    val keypad = remember(userId) { PinPadDigits(context, userId) }
+    val digitMap = keypad.digits
     val accessibilityManager = remember(context) { AccessibilityManager.getInstance(context) }
 
     val addDigit = { digit: String, playHaptic: Boolean, isPinEnhancedPrivacyEnabled: Boolean ->
@@ -90,6 +93,7 @@ fun CredentialPinView(
                 addedDigit = digit,
             )
             pinText += digit
+            keypad.onEdit()
             if (playHaptic) {
                 onPinPress()
             }
@@ -104,6 +108,7 @@ fun CredentialPinView(
                 previousLength = pinText.length,
             )
             pinText = pinText.dropLast(1)
+            keypad.onEdit()
             if (playHaptic) {
                 onPinPress()
             }
@@ -164,7 +169,7 @@ fun CredentialPinView(
                                 val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
                                 if (focusedDigitButton != null) {
                                     addDigit(
-                                        focusedDigitButton.digit.toString(),
+                                        digitMap[focusedDigitButton.position].toString(),
                                         /* playHaptic = */ true,
                                         isPinEnhancedPrivacyEnabled,
                                     )
@@ -205,7 +210,11 @@ fun CredentialPinView(
         )
 
         CredentialPinPad(
-            onDigitClick = { digit -> addDigit(digit, /* playHaptic= */ true, isPinEnhancedPrivacyEnabled) },
+            onDigitClick = { digit ->
+                if (digitMap === keypad.digits) {
+                    addDigit(digit, /* playHaptic= */ true, isPinEnhancedPrivacyEnabled)
+                }
+            },
             onDeleteClick = { deleteDigit(/* playHaptic= */ true, isPinEnhancedPrivacyEnabled) },
             onEnterClick = {
                 if (pinText.isNotEmpty()) {
