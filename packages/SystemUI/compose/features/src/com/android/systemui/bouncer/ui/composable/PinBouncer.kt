@@ -148,17 +148,17 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
     val accessibilityManager = remember(context) { AccessibilityManager.getInstance(context) }
 
     val digitMap = viewModel.digitMap
-    SideEffect { viewModel.onLayoutDisplayed(digitMap) }
-    val onDigitClicked: (Int) -> Unit = { digit ->
-        // Ignore a second tap on the old keypad while Compose is updating the labels.
-        if (digitMap === viewModel.digitMap && viewModel.isInputEnabled()) {
-            sendAccessibilityEvent(view = view, accessibilityManager = accessibilityManager) {
-                PinAccessibilityEvent.DigitAdded(
-                    pinLengthBeforeChange = viewModel.enteredPinLength,
-                    digitAdded = digit.takeUnless { viewModel.isPinEnhancedPrivacyEnabled.value },
-                )
-            }
-            viewModel.onPinButtonClicked(digit)
+    val layoutId = digitMap.id
+    SideEffect { viewModel.onLayoutDisplayed(layoutId) }
+    val onDigitClicked: (Int) -> Unit = click@{ digit ->
+        // The callback captured on pointer down is valid only for the original labels.
+        if (layoutId !== viewModel.digitMap.id) return@click
+        val previousLength = viewModel.onPinButtonClicked(digit) ?: return@click
+        sendAccessibilityEvent(view = view, accessibilityManager = accessibilityManager) {
+            PinAccessibilityEvent.DigitAdded(
+                pinLengthBeforeChange = previousLength,
+                digitAdded = digit.takeUnless { viewModel.isPinEnhancedPrivacyEnabled.value },
+            )
         }
     }
 
@@ -215,30 +215,28 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
                 ),
             isInputEnabled = viewModel.isInputEnabled(),
             onClicked = {
-                if (viewModel.enteredPinLength > 0) {
+                val length = viewModel.pinInput.value.length
+                if (length > 0 && viewModel.isInputEnabled()) {
+                    viewModel.onBackspaceButtonClicked()
                     sendAccessibilityEvent(
                         view = view,
                         accessibilityManager = accessibilityManager,
                     ) {
-                        PinAccessibilityEvent.CharacterDeleted(
-                            pinLengthBeforeChange = viewModel.enteredPinLength
-                        )
+                        PinAccessibilityEvent.CharacterDeleted(pinLengthBeforeChange = length)
                     }
-                    viewModel.onBackspaceButtonClicked()
                 }
             },
             onPointerDown = viewModel::onBackspaceButtonPressed,
             onLongPressed = {
-                if (viewModel.enteredPinLength > 0) {
+                val length = viewModel.pinInput.value.length
+                if (length > 0 && viewModel.isInputEnabled()) {
+                    viewModel.onBackspaceButtonLongPressed()
                     sendAccessibilityEvent(
                         view = view,
                         accessibilityManager = accessibilityManager,
                     ) {
-                        PinAccessibilityEvent.TextCleared(
-                            pinLengthBeforeChange = viewModel.enteredPinLength
-                        )
+                        PinAccessibilityEvent.TextCleared(pinLengthBeforeChange = length)
                     }
-                    viewModel.onBackspaceButtonLongPressed()
                 }
             },
             onClickLabel = stringResource(R.string.keyguard_accessibility_pin_delete_click),

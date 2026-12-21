@@ -588,10 +588,10 @@ private class PinInputRow(val shapeAnimations: ShapeAnimations) {
 private class PinInputEntry(val digit: Digit, val shapeAnimations: ShapeAnimations) {
     // horizontal space occupied, used to shift contents as individual digits are animated in/out
     private val entryWidth =
-        Animatable(shapeAnimations.shapeSize, Dp.VectorConverter, label = "Width of pin ($digit)")
+        Animatable(shapeAnimations.shapeSize, Dp.VectorConverter, label = "PIN dot width")
     // intrinsic width and height of the shape, used to collapse the shape during exit animations.
     private val shapeSize =
-        Animatable(shapeAnimations.shapeSize, Dp.VectorConverter, label = "Size of pin ($digit)")
+        Animatable(shapeAnimations.shapeSize, Dp.VectorConverter, label = "PIN dot size")
 
     /**
      * Whether the is fully animated out. When `true`, removing this from the composable won't have

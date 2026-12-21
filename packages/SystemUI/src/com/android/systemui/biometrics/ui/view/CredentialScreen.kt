@@ -162,7 +162,8 @@ fun CredentialScreen(
             logoDescription = "",
             showEmergencyCallButton = false,
         )
-    val header by viewModel.header.collectAsStateWithLifecycle(initialValue = initialHeader)
+    // Bind each verification callback to the same credential owner as the rendered keypad.
+    val header = viewModel.header.collectAsStateWithLifecycle(initialValue = initialHeader).value
 
     val verifyPinPassAction: suspend (CharSequence) -> ByteArray? = { credential ->
         viewModel.checkCredential(credential, header)

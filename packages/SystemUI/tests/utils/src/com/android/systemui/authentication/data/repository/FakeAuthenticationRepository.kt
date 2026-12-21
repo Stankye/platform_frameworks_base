@@ -20,7 +20,6 @@ import android.annotation.UserIdInt
 import android.os.UserHandle
 import android.util.Log
 import com.android.internal.widget.LockPatternUtils
-import com.android.internal.widget.LockPatternUtils.credentialTypeToString
 import com.android.internal.widget.LockPatternView
 import com.android.internal.widget.LockscreenCredential
 import com.android.keyguard.KeyguardSecurityModel.SecurityMode
@@ -187,14 +186,11 @@ class FakeAuthenticationRepository(
 
     override suspend fun checkCredential(
         credential: LockscreenCredential,
+        credentialOwnerId: Int?,
         onEarlyMatched: (Int) -> Unit,
     ): AuthenticationResultModel {
-        val userId = checkCredentialUserIdOverride ?: selectedUserId
+        val userId = checkCredentialUserIdOverride ?: credentialOwnerId ?: selectedUserId
         return credentialCheckingMutex.withLock {
-            Log.d(
-                TAG,
-                "previousAttempts: ${previousAttempts.joinToString { it.asString() }}, current: ${credential.asString()}",
-            )
             if (credential in previousAttempts) {
                 return AuthenticationResultModel(
                     isSuccessful = false,
@@ -252,9 +248,6 @@ class FakeAuthenticationRepository(
             }
         }
     }
-
-    fun LockscreenCredential.asString() =
-        "${credentialTypeToString(type)}:${credential.contentToString()}"
 
     fun setPinEnhancedPrivacyEnabled(isEnabled: Boolean) {
         _isPinEnhancedPrivacyEnabled.value = isEnabled

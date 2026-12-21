@@ -95,7 +95,7 @@ class PinBouncerIntegrationTest : SysuiTestCase() {
     private fun Kosmos.enterPin(pin: List<Int> = FakeAuthenticationRepository.DEFAULT_PIN) {
         (bouncerOverlayContentViewModel.authMethodViewModel as PinBouncerViewModel).apply {
             onBackspaceButtonLongPressed()
-            pin.forEach(::onPinButtonClicked)
+            pin.forEach { onPinButtonClicked(it) }
             onAuthenticateButtonClicked()
         }
     }

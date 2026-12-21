@@ -55,7 +55,7 @@ import kotlin.math.min
 
 @Composable
 fun CredentialPinPad(
-    onDigitClick: (String) -> Unit,
+    onDigitClick: (Int) -> Unit,
     onDeleteClick: () -> Unit,
     onEnterClick: () -> Unit,
     isInputEnabled: Boolean,
@@ -81,7 +81,7 @@ fun CredentialPinPad(
                                 DigitButton(
                                     digit = digitMap[position],
                                     isInputEnabled = isInputEnabled,
-                                    onClicked = { digit -> onDigitClick(digit.toString()) },
+                                    onClicked = onDigitClick,
                                     onPointerDown = {}, // Hook up haptics here if needed
                                     scaling = { 1f },
                                     isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -138,7 +138,7 @@ fun CredentialPinPad(
                         DigitButton(
                             digit = digitMap[0],
                             isInputEnabled = isInputEnabled,
-                            onClicked = { digit -> onDigitClick(digit.toString()) },
+                            onClicked = onDigitClick,
                             onPointerDown = {},
                             scaling = { 1f },
                             isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -230,7 +230,7 @@ fun CredentialPinPad(
 
 @Composable
 fun PinDisplay(
-    pinText: String,
+    pinLength: Int,
     modifier: Modifier = Modifier,
     isKeyboardConnected: Boolean = false,
 ) {
@@ -257,6 +257,6 @@ fun PinDisplay(
                 modifier.height(pinInputHeight)
             },
     ) {
-        repeat(pinText.length) { Box(modifier = bulletModifier) }
+        repeat(pinLength) { Box(modifier = bulletModifier) }
     }
 }

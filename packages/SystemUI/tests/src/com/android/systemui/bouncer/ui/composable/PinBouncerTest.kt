@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -93,7 +94,7 @@ class PinBouncerTest : SysuiTestCase() {
                 composeTestRule.onNodeWithText(digit.toString()).assertExists()
             }
         }
-        assertThat(viewModel.pinInput.value.getPin()).containsExactly(0, 0)
+        assertThat(viewModel.pinInput.value.length).isEqualTo(2)
     }
 
     @Test
@@ -108,7 +109,30 @@ class PinBouncerTest : SysuiTestCase() {
         composeTestRule.waitForIdle()
         composeTestRule.onRoot().performTouchInput { up() }
         composeTestRule.waitForIdle()
-        assertThat(viewModel.pinInput.value.getPin()).containsExactly(7)
+        assertThat(viewModel.pinInput.value.length).isEqualTo(1)
+    }
+
+    @Test
+    fun cancelledTouchAndLongPress_doNotBlockNextTap() {
+        val viewModel = showPad(scrambled = true)
+        val before = viewModel.digitMap
+        composeTestRule.onNodeWithText("5").performTouchInput {
+            down(center)
+            cancel()
+        }
+        composeTestRule.runOnIdle { assertThat(viewModel.digitMap).isSameInstanceAs(before) }
+        composeTestRule.onNodeWithText("5").performClick()
+        composeTestRule.onNodeWithText("6").performClick()
+        val delete =
+            composeTestRule.onNodeWithContentDescription(
+                context.getString(R.string.keyboardview_keycode_delete)
+            )
+        delete.performTouchInput { longClick() }
+        composeTestRule.runOnIdle { assertThat(viewModel.pinInput.value.length).isEqualTo(0) }
+        composeTestRule.onNodeWithText("6").performClick()
+        composeTestRule.onNodeWithText("5").performClick()
+        delete.performClick()
+        composeTestRule.runOnIdle { assertThat(viewModel.pinInput.value.length).isEqualTo(1) }
     }
 
     @Test

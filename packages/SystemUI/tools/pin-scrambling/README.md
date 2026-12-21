@@ -11,6 +11,9 @@ settings. The system device-credential prompt used by apps follows the credentia
 owner's primary setting. This change does not affect custom keypads drawn by apps.
 Delete and Enter stay put. Hardware number keys keep their literal values.
 
+Read the [threat model and memory lifecycle](THREAT_MODEL.md) for the assumptions,
+remaining exposure and checks required before deployment.
+
 ## What changes for an observer
 
 Consider someone who can see where a finger taps but cannot read the labels. With one
@@ -47,6 +50,24 @@ previous snapshots. For each position it compares a repeat with a different digi
 through all nine alternatives. The one-layout row is the exact baseline. The two sampled
 frequencies should be close to 10% and will vary across runs.
 
+## Reproduce the cancellation check
+
+Use the Kotlin distribution's coroutines JAR. On Linux or macOS, set `KOTLIN_HOME`
+to the directory containing the compiler's `lib` directory and run
+
+```sh
+coroutines="$KOTLIN_HOME/lib/kotlinx-coroutines-core-jvm.jar"
+kotlinc -cp "$coroutines" \
+  packages/SystemUI/src/com/android/systemui/bouncer/ui/viewmodel/AuthenticationRequestQueue.kt \
+  packages/SystemUI/tools/pin-scrambling/CheckCancellation.kt -d /tmp/check-cancellation.jar
+kotlin -cp "/tmp/check-cancellation.jar:$coroutines" CheckCancellationKt
+```
+
+This test submits 100 synthetic buffers in each of 55 runs. It stops the consumer at
+different points while the queue is handing off a new request and cancelling the
+previous one. Every buffer must be wiped exactly once. This checks ownership under
+cancellation and queue overflow. Native erasure still needs a device test.
+
 ## Compare tapping rhythm and usability
 
 Open [study.html](study.html) locally in a phone browser. Use only the six-digit codes
@@ -79,8 +100,12 @@ After initializing the Android build environment and selecting the test target, 
 
 ```sh
 m SystemUI
-atest SystemUiRoboTests:com.android.systemui.bouncer.ui.viewmodel.PinBouncerViewModelTest \
-      SystemUiRoboTests:com.android.systemui.bouncer.PinBouncerIntegrationTest
+atest SystemUiRoboTests:com.android.systemui.bouncer.ui.viewmodel.PinInputViewModelTest \
+      SystemUiRoboTests:com.android.systemui.bouncer.ui.viewmodel.PinBouncerViewModelTest \
+      SystemUiRoboTests:com.android.systemui.bouncer.PinBouncerIntegrationTest \
+      SystemUiRoboTests:com.android.systemui.bouncer.domain.interactor.BouncerInteractorTest \
+      SystemUiRoboTests:com.android.systemui.authentication.domain.interactor.AuthenticationInteractorTest \
+      SystemUiRoboTests:com.android.systemui.deviceentry.domain.interactor.BiometricSecondFactorInteractorTest
 atest SystemUITests:com.android.systemui.bouncer.ui.composable.PinBouncerTest \
       SystemUITests:com.android.systemui.biometrics.ui.view.CredentialPinViewTest
 ```

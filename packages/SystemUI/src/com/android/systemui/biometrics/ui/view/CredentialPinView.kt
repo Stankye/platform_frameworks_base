@@ -30,8 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,13 +57,18 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.unit.dp
+import com.android.internal.util.ArrayUtils
 import com.android.systemui.Flags.focusAnythingOnBouncer2
 import com.android.systemui.bouncer.ui.viewmodel.ActionButtonAppearance
 import com.android.systemui.bouncer.ui.viewmodel.PinBouncerButton
+import com.android.systemui.bouncer.ui.viewmodel.PinPadConfirmKey
 import com.android.systemui.bouncer.ui.viewmodel.PinPadLayout
 import com.android.systemui.res.R
+import java.nio.CharBuffer
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** [onVerify] must consume the PIN before returning. The view wipes its buffer on return. */
 @Composable
 fun CredentialPinView(
     onVerify: suspend (CharSequence) -> ByteArray?,
@@ -72,77 +80,81 @@ fun CredentialPinView(
     error: String = "",
     isKeyboardConnected: Boolean = false,
     focusRequester: FocusRequester = remember { FocusRequester() },
-) {
-    var pinText by remember { mutableStateOf("") }
+) = key(userId, isVisible) {
+    // Changing owner or hiding the prompt disposes this input and cancels its verification.
+    val pin = remember { ArrayUtils.newNonMovableCharArray(DevicePolicyManager.MAX_PASSWORD_LENGTH) }
+    var pinLength by remember { mutableIntStateOf(0) }
+    DisposableEffect(pin) { onDispose { ArrayUtils.zeroize(pin) } }
     val scope = rememberCoroutineScope()
     var isFocused by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     val borderColor = colorResource(R.color.bouncer_password_focus_color)
     var focusedButton by remember { mutableStateOf<PinBouncerButton?>(null) }
+    val confirmKey = remember { PinPadConfirmKey() }
 
     val view = LocalView.current
     val context = LocalContext.current
     val accessibilityManager = remember(context) { AccessibilityManager.getInstance(context) }
-    var digitMap by remember(userId) {
+    var digitMap by remember {
         mutableStateOf(PinPadLayout(PinScramblingSettings.PRIMARY_PIN.get(context, userId)))
     }
-    val displayedMap = digitMap
+    val displayedId = digitMap.id
 
-    val addDigit = { digit: String, playHaptic: Boolean, isPinEnhancedPrivacyEnabled: Boolean ->
-        if (!isSubmitting && pinText.length < DevicePolicyManager.MAX_PASSWORD_LENGTH) {
-            view.notifyPinTextChanged(
-                accessibilityManager = accessibilityManager,
-                previousLength = pinText.length,
-                isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
-                addedDigit = digit,
-            )
-            pinText += digit
-            digitMap = digitMap.afterEdit()
-            if (playHaptic) {
-                onPinPress()
-            }
-        }
+    // Check the scope at event time, including for actions retained by accessibility services.
+    fun inputEnabled() = isVisible && scope.isActive && !isSubmitting
+
+    fun addDigit(digit: Char, playHaptic: Boolean) {
+        if (!inputEnabled() || pinLength == pin.size) return
+        val previousLength = pinLength
+        pin[previousLength] = digit
+        pinLength = previousLength + 1
+        digitMap = digitMap.afterEdit()
+        view.notifyPinTextChanged(
+            accessibilityManager = accessibilityManager,
+            previousLength = previousLength,
+            isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
+            addedDigit = digit,
+        )
+        if (playHaptic) onPinPress()
     }
 
-    val deleteDigit = { playHaptic: Boolean, isPinEnhancedPrivacyEnabled: Boolean ->
-        if (!isSubmitting && pinText.isNotEmpty()) {
-            view.notifyPinTextChanged(
-                accessibilityManager = accessibilityManager,
-                isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
-                previousLength = pinText.length,
-            )
-            pinText = pinText.dropLast(1)
-            digitMap = digitMap.afterEdit()
-            if (playHaptic) {
-                onPinPress()
-            }
-        }
+    fun deleteDigit(playHaptic: Boolean) {
+        if (!inputEnabled() || pinLength == 0) return
+        val previousLength = pinLength
+        pin[previousLength - 1] = '\u0000'
+        pinLength = previousLength - 1
+        digitMap = digitMap.afterEdit()
+        view.notifyPinTextChanged(
+            accessibilityManager = accessibilityManager,
+            isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
+            previousLength = previousLength,
+        )
+        if (playHaptic) onPinPress()
     }
 
-    val submitPin = {
-        if (pinText.isNotEmpty() && !isSubmitting) {
-            isSubmitting = true
-            scope.launch {
+    fun submitPin(playHaptic: Boolean = false) {
+        if (!inputEnabled() || pinLength == 0) return
+        isSubmitting = true
+        scope.launch {
+            // Verification reads on a background dispatcher. Disposal must not change its input.
+            val submitted = ArrayUtils.newNonMovableCharArray(pinLength)
+            val attestation =
                 try {
-                    val attestation = onVerify(pinText)
-                    if (attestation != null) {
-                        onSuccess(attestation)
-                    } else {
-                        pinText = ""
-                    }
+                    pin.copyInto(submitted, endIndex = pinLength)
+                    ArrayUtils.zeroize(pin)
+                    onVerify(CharBuffer.wrap(submitted).asReadOnlyBuffer())
                 } finally {
+                    ArrayUtils.zeroize(submitted)
+                    pinLength = 0
                     isSubmitting = false
                 }
-            }
+            if (isActive && attestation != null) onSuccess(attestation)
         }
+        if (playHaptic) onPinPress()
     }
 
     LaunchedEffect(isVisible) {
-        if (isVisible) {
-            focusRequester.requestFocus()
-        } else {
-            pinText = ""
-        }
+        if (isVisible) focusRequester.requestFocus()
     }
 
     Column(
@@ -155,36 +167,34 @@ fun CredentialPinView(
                 }
                 .testTag("cred_pin_pad")
                 .onKeyEvent { event ->
-                    if (!isVisible || isSubmitting) return@onKeyEvent false
+                    if (!inputEnabled()) return@onKeyEvent false
                     val digit = event.getDigitClicked()
                     if (digit != null) {
-                        addDigit(digit, /* playHaptic= */ false, isPinEnhancedPrivacyEnabled)
+                        addDigit(digit, playHaptic = false)
                         return@onKeyEvent true
                     }
 
                     if (event.isBackspace()) {
-                        deleteDigit(/* playHaptic= */ false, isPinEnhancedPrivacyEnabled)
+                        deleteDigit(playHaptic = false)
                         return@onKeyEvent true
                     }
 
                     if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
-                        if (event.type == KeyEventType.KeyUp) {
-                            if (focusAnythingOnBouncer2()) {
-                                val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
-                                if (focusedDigitButton != null) {
-                                    if (displayedMap !== digitMap) return@onKeyEvent true
-                                    addDigit(
-                                        displayedMap[focusedDigitButton.position].toString(),
-                                        /* playHaptic = */ true,
-                                        isPinEnhancedPrivacyEnabled,
-                                    )
-                                } else if (focusedButton is PinBouncerButton.Backspace) {
-                                    deleteDigit(/* playHaptic= */ true, isPinEnhancedPrivacyEnabled)
-                                } else {
-                                    submitPin()
-                                }
-                            } else {
-                                submitPin()
+                        val button = if (focusAnythingOnBouncer2()) focusedButton else null
+                        if (
+                            confirmKey.shouldActivate(
+                                event.type,
+                                event.nativeKeyEvent.keyCode,
+                                button,
+                                displayedId,
+                                digitMap,
+                            )
+                        ) {
+                            when (button) {
+                                is PinBouncerButton.Digit ->
+                                    addDigit(digitMap[button.position].digitToChar(), playHaptic = true)
+                                is PinBouncerButton.Backspace -> deleteDigit(playHaptic = true)
+                                else -> submitPin()
                             }
                         }
                         return@onKeyEvent true
@@ -198,7 +208,7 @@ fun CredentialPinView(
         val showBorder = isFocused && isKeyboardConnected
         val roundedShape = remember { RoundedCornerShape(16.dp) }
         PinDisplay(
-            pinText = pinText,
+            pinLength = pinLength,
             isKeyboardConnected = isKeyboardConnected,
             modifier =
                 Modifier.padding(bottom = 16.dp)
@@ -216,20 +226,15 @@ fun CredentialPinView(
 
         CredentialPinPad(
             onDigitClick = { digit ->
-                if (displayedMap === digitMap) {
-                    addDigit(digit, /* playHaptic= */ true, isPinEnhancedPrivacyEnabled)
+                if (displayedId === digitMap.id) {
+                    addDigit(digit.digitToChar(), playHaptic = true)
                 }
             },
-            onDeleteClick = { deleteDigit(/* playHaptic= */ true, isPinEnhancedPrivacyEnabled) },
-            onEnterClick = {
-                if (pinText.isNotEmpty()) {
-                    onPinPress()
-                    submitPin()
-                }
-            },
-            isInputEnabled = isVisible && !isSubmitting,
+            onDeleteClick = { deleteDigit(playHaptic = true) },
+            onEnterClick = { submitPin(playHaptic = true) },
+            isInputEnabled = inputEnabled(),
             deleteButtonAppearance = ActionButtonAppearance.Shown,
-            digitMap = displayedMap,
+            digitMap = digitMap,
             isDigitButtonAnimationEnabled = !isPinEnhancedPrivacyEnabled,
             onButtonFocusChanged = { button, isFocused ->
                 if (isFocused) {
@@ -242,16 +247,9 @@ fun CredentialPinView(
     }
 }
 
-// Helper to extract digit string from a key event
-private fun KeyEvent.getDigitClicked(): String? {
+private fun KeyEvent.getDigitClicked(): Char? {
     if (this.type != KeyEventType.KeyDown) return null
-    val char = utf16CodePoint.toChar()
-    return if (char.isDigit()) char.toString() else null
-}
-
-private fun KeyEvent.isEnter(): Boolean {
-    if (type != KeyEventType.KeyDown) return false
-    return key == Key.Enter || key == Key.NumPadEnter
+    return utf16CodePoint.toChar().takeIf { it.isDigit() }
 }
 
 private fun KeyEvent.isBackspace(): Boolean {
@@ -265,7 +263,7 @@ private fun View.notifyPinTextChanged(
     accessibilityManager: AccessibilityManager,
     previousLength: Int,
     isPinEnhancedPrivacyEnabled: Boolean,
-    addedDigit: String? = null,
+    addedDigit: Char? = null,
 ) {
     val isDeletion = addedDigit == null
     if (!accessibilityManager.isEnabled || (isDeletion && previousLength <= 0)) return
@@ -279,7 +277,7 @@ private fun View.notifyPinTextChanged(
             beforeText = bulletString
 
             if (addedDigit != null) {
-                val newText = if (isPinEnhancedPrivacyEnabled) PIN_BULLET else addedDigit
+                val newText = if (isPinEnhancedPrivacyEnabled) PIN_BULLET else addedDigit.toString()
                 text.add(bulletString + newText)
                 addedCount = 1
                 removedCount = 0

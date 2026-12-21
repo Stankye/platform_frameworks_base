@@ -32,6 +32,7 @@ import com.android.systemui.authentication.shared.model.AuthenticationPatternCoo
 import com.android.systemui.authentication.shared.model.AuthenticationResult
 import com.android.systemui.authentication.shared.model.AuthenticationWipeModel
 import com.android.systemui.authentication.shared.model.AuthenticationWipeModel.WipeTarget
+import com.android.systemui.authentication.shared.model.PinSnapshot
 import com.android.systemui.authentication.shared.model.UserAuthResult
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
@@ -259,7 +260,18 @@ constructor(
         }
 
         val authMethod = authenticationMethod.value
-        if (shouldSkipAuthenticationAttempt(authMethod, tryAutoConfirm, input.size)) {
+        val skip = shouldSkipAuthenticationAttempt(authMethod, tryAutoConfirm, input.size)
+        // The length check suspends. Reject stale PINs before creating a credential.
+        val pinOwner = (input as? PinSnapshot)?.userId
+        if (
+            pinOwner != null &&
+                (authMethod != Pin ||
+                    authenticationMethod.value != Pin ||
+                    selectedUserInteractor.getSelectedUserId() != pinOwner)
+        ) {
+            return AuthenticationResult.SKIPPED
+        }
+        if (skip) {
             if (!tryAutoConfirm) {
                 // skips during auto confirm do not appear to be attempts from a user perspective
                 repository.reportAuthenticationAttempt(
@@ -278,16 +290,17 @@ constructor(
         try {
             var successEmitted = false
             val authenticationResult =
-                repository.checkCredential(credential) { authedUserId ->
-                    latencyTracker.onActionEnd(LatencyTracker.ACTION_CHECK_CREDENTIAL)
-                    if (!successEmitted) {
-                        successEmitted = true
-                        notifyOnAuthResultListeners(
-                            UserAuthResult(isSuccessful = true, userId = authedUserId)
-                        )
+                credential.use {
+                    repository.checkCredential(it, pinOwner) { authedUserId ->
+                        latencyTracker.onActionEnd(LatencyTracker.ACTION_CHECK_CREDENTIAL)
+                        if (!successEmitted) {
+                            successEmitted = true
+                            notifyOnAuthResultListeners(
+                                UserAuthResult(isSuccessful = true, userId = authedUserId)
+                            )
+                        }
                     }
                 }
-            credential.zeroize()
             latencyTracker.onActionEnd(LatencyTracker.ACTION_CHECK_CREDENTIAL_UNLOCKED)
             if (authenticationResult.isSuccessful) {
                 repository.reportAuthenticationAttempt(
@@ -426,7 +439,9 @@ constructor(
         input: List<Any>
     ): LockscreenCredential? {
         return when (this) {
-            is Pin -> LockscreenCredential.createPin(input.joinToString(""))
+            is Pin ->
+                if (input is PinSnapshot) input.toCredential()
+                else LockscreenCredential.createPin(input.joinToString(""))
             is Password -> LockscreenCredential.createPassword(input.joinToString(""))
             is Pattern ->
                 LockscreenCredential.createPattern(

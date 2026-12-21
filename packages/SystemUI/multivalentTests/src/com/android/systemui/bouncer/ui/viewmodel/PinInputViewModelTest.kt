@@ -13,15 +13,11 @@ import com.google.common.truth.Subject
 import com.google.common.truth.Subject.Factory
 import com.google.common.truth.Truth.assertAbout
 import com.google.common.truth.Truth.assertThat
-import java.lang.Character.isDigit
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * This test uses a mnemonic code to create and verify PinInput instances: strings of digits [0-9]
- * for [Digit] tokens, as well as a `C` for the [ClearAll] token.
- */
+/** The test notation uses D for a dot and C for a [ClearAll] marker. */
 @SmallTest
 @RunWith(AndroidJUnit4::class)
 class PinInputViewModelTest : SysuiTestCase() {
@@ -35,7 +31,7 @@ class PinInputViewModelTest : SysuiTestCase() {
     fun create_inputWithoutLeadingClearAll_throws() {
         val exception =
             assertThrows(IllegalArgumentException::class.java) {
-                PinInputViewModel(listOf(Digit(0)))
+                PinInputViewModel(listOf(Digit()))
             }
         assertThat(exception).hasMessageThat().contains("does not begin with a ClearAll token")
     }
@@ -43,8 +39,8 @@ class PinInputViewModelTest : SysuiTestCase() {
     @Test
     fun create_inputNotInAscendingOrder_throws() {
         val sentinel = ClearAll()
-        val first = Digit(0)
-        val second = Digit(1)
+        val first = Digit()
+        val second = Digit()
         // [first] is created before [second] is created, thus their sequence numbers are ordered.
         check(first.sequenceNumber < second.sequenceNumber)
 
@@ -58,26 +54,39 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun append_digitToEmptyInput() {
-        val result = empty().append(0)
-        assertThat(result).matches("C0")
+        val result = empty().append()
+        assertThat(result).matches("CD")
     }
 
     @Test
     fun append_digitToExistingPin() {
-        val subject = pinInput("C1")
-        assertThat(subject.append(2)).matches("C12")
+        val subject = pinInput("CD")
+        assertThat(subject.append()).matches("CDD")
     }
 
     @Test
     fun append_withTwoCompletePinsEntered_dropsFirst() {
-        val subject = pinInput("C12C34C")
-        assertThat(subject.append(5)).matches("C34C5")
+        val subject = pinInput("CDCDDC")
+        val result = subject.append()
+        assertThat(result).matches("CDDCD")
+        assertThat(result.input.first()).isSameInstanceAs(subject.input[2])
+        assertThat(result.length).isEqualTo(1)
     }
 
     @Test
     fun deleteLast_removesLastDigit() {
-        val subject = pinInput("C12")
-        assertThat(subject.deleteLast()).matches("C1")
+        val subject = pinInput("CDD")
+        assertThat(subject.deleteLast()).matches("CD")
+    }
+
+    @Test
+    fun deleteLast_thenAppend_assignsNewAnimationKeyOnlyToReplacedDot() {
+        val original = empty().append().append()
+        val updated = original.deleteLast().append()
+        assertThat(updated.length).isEqualTo(original.length)
+        assertThat(updated.input[1]).isSameInstanceAs(original.input[1])
+        assertThat(updated.input.last().sequenceNumber)
+            .isGreaterThan(original.input.last().sequenceNumber)
     }
 
     @Test
@@ -88,26 +97,26 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun deleteLast_onInputEndingInClearAll_returnsSameInstance() {
-        val subject = pinInput("C12C")
+        val subject = pinInput("CDDC")
         assertThat(subject.deleteLast()).isSameInstanceAs(subject)
     }
 
     @Test
     fun clearAll_appendsClearAllEntryToExistingInput() {
-        val subject = pinInput("C12")
-        assertThat(subject.clearAll()).matches("C12C")
+        val subject = pinInput("CDD")
+        assertThat(subject.clearAll()).matches("CDDC")
     }
 
     @Test
     fun clearAll_onInputEndingInClearAll_returnsSameInstance() {
-        val subject = pinInput("C12C")
+        val subject = pinInput("CDDC")
         assertThat(subject.clearAll()).isSameInstanceAs(subject)
     }
 
     @Test
     fun clearAll_retainsUpToTwoPinEntries() {
-        val subject = pinInput("C12C34")
-        assertThat(subject.clearAll()).matches("C12C34C")
+        val subject = pinInput("CDCDD")
+        assertThat(subject.clearAll()).matches("CDCDDC")
     }
 
     @Test
@@ -118,38 +127,39 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun isEmpty_whenLastEntryIsDigit_returnsFalse() {
-        val subject = pinInput("C1234")
+        val subject = pinInput("CDDDD")
         assertThat(subject.isEmpty()).isFalse()
     }
 
     @Test
     fun isEmpty_whenLastEntryIsClearAll_returnsTrue() {
-        val subject = pinInput("C1234C")
+        val subject = pinInput("CDDDDC")
         assertThat(subject.isEmpty()).isTrue()
     }
 
     @Test
-    fun getPin_onEmptyInput_returnsEmptyList() {
-        val subject = empty()
-        assertThat(subject.getPin()).isEmpty()
+    fun length_onEmptyInput_isZero() {
+        assertThat(empty().length).isEqualTo(0)
     }
 
     @Test
-    fun getPin_whenLastEntryIsDigit_returnsPin() {
-        val subject = pinInput("C1234")
-        assertThat(subject.getPin()).containsExactly(1, 2, 3, 4)
+    fun length_afterEdits_countsRemainingDots() {
+        val subject = empty().append().append().deleteLast()
+        assertThat(subject.length).isEqualTo(1)
     }
 
     @Test
-    fun getPin_withMultiplePins_returnsLastPin() {
-        val subject = pinInput("C1234C5678")
-        assertThat(subject.getPin()).containsExactly(5, 6, 7, 8)
+    fun length_withMultipleEntries_countsOnlyCurrentDots() {
+        val subject = pinInput("CDDDDCDD")
+        assertThat(subject.length).isEqualTo(2)
     }
 
     @Test
-    fun getPin_whenLastEntryIsClearAll_returnsEmptyList() {
-        val subject = pinInput("C1234C")
-        assertThat(subject.getPin()).isEmpty()
+    fun length_afterClearAll_isZeroWhilePreviousDotsAnimate() {
+        val subject = pinInput("CDD")
+        val cleared = subject.clearAll()
+        assertThat(cleared.length).isEqualTo(0)
+        assertThat(cleared.getDigits(subject.mostRecentClearAll())).hasSize(2)
     }
 
     @Test
@@ -162,7 +172,7 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun mostRecentClearAllMarker_whenLastEntryIsDigit_returnsSentinel() {
-        val subject = pinInput("C1234")
+        val subject = pinInput("CDDDD")
         val sentinel = subject.input[0] as ClearAll
 
         assertThat(subject.mostRecentClearAll()).isSameInstanceAs(sentinel)
@@ -170,7 +180,7 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun mostRecentClearAllMarker_withMultiplePins_returnsLastMarker() {
-        val subject = pinInput("C1234C5678")
+        val subject = pinInput("CDDDDCDD")
         val lastMarker = subject.input[5] as ClearAll
 
         assertThat(subject.mostRecentClearAll()).isSameInstanceAs(lastMarker)
@@ -178,7 +188,7 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun mostRecentClearAllMarker_whenLastEntryIsClearAll_returnsLastEntry() {
-        val subject = pinInput("C1234C")
+        val subject = pinInput("CDDDDC")
         val lastEntry = subject.input[5] as ClearAll
 
         assertThat(subject.mostRecentClearAll()).isSameInstanceAs(lastEntry)
@@ -192,52 +202,44 @@ class PinInputViewModelTest : SysuiTestCase() {
 
     @Test
     fun getDigits_invalidClearAllMarker_whenLastEntryIsDigit_returnsEmptyList() {
-        val subject = pinInput("C1234")
+        val subject = pinInput("CDDDD")
         assertThat(subject.getDigits(ClearAll())).isEmpty()
     }
 
     @Test
-    fun getDigits_clearAllMarkerPointsToFirstPin_returnsFirstPinDigits() {
-        val subject = pinInput("C1234C5678")
+    fun getDigits_firstMarker_returnsOnlyFirstEntryTokens() {
+        val subject = pinInput("CDDDDCDD")
         val marker = subject.input[0] as ClearAll
 
-        assertThat(subject.getDigits(marker).map { it.input }).containsExactly(1, 2, 3, 4)
+        assertThat(subject.getDigits(marker)).isEqualTo(subject.input.subList(1, 5))
     }
 
     @Test
-    fun getDigits_clearAllMarkerPointsToLastPin_returnsLastPinDigits() {
-        val subject = pinInput("C1234C5678")
+    fun getDigits_lastMarker_returnsOnlyCurrentEntryTokens() {
+        val subject = pinInput("CDDDDCDD")
         val marker = subject.input[5] as ClearAll
 
-        assertThat(subject.getDigits(marker).map { it.input }).containsExactly(5, 6, 7, 8)
+        assertThat(subject.getDigits(marker)).isEqualTo(subject.input.drop(6))
     }
 
     @Test
     fun entryToken_equality() {
         val clearAll = ClearAll()
-        val zero = Digit(0)
-        val one = Digit(1)
+        val dot = Digit()
 
-        // Guava's EqualsTester is not available in this codebase.
-        assertThat(zero.equals(zero.copy())).isTrue()
-
-        assertThat(zero.equals(one)).isFalse()
-        assertThat(zero.equals(clearAll)).isFalse()
-
-        assertThat(clearAll.equals(clearAll.copy())).isTrue()
-        assertThat(clearAll.equals(zero)).isFalse()
-
-        // Not equal when the sequence number does not match
-        assertThat(zero.equals(Digit(0))).isFalse()
-        assertThat(clearAll.equals(ClearAll())).isFalse()
+        assertThat(dot).isEqualTo(dot.copy())
+        assertThat(dot).isNotEqualTo(Digit())
+        assertThat(clearAll).isEqualTo(clearAll.copy())
+        assertThat(clearAll).isNotEqualTo(ClearAll())
+        assertThat(dot).isNotEqualTo(ClearAll(sequenceNumber = dot.sequenceNumber))
     }
 
     private fun pinInput(mnemonics: String): PinInputViewModel {
         return PinInputViewModel(
             mnemonics.map {
-                when {
-                    it == 'C' -> ClearAll()
-                    isDigit(it) -> Digit(it.digitToInt())
+                when (it) {
+                    'C' -> ClearAll()
+                    'D' -> Digit()
                     else -> throw AssertionError()
                 }
             }
@@ -254,9 +256,8 @@ private constructor(metadata: FailureMetadata, private val actual: PinInputViewM
             actual?.input
                 ?.map { entry ->
                     when (entry) {
-                        is Digit -> entry.input.digitToChar()
+                        is Digit -> 'D'
                         is ClearAll -> 'C'
-                        else -> throw IllegalArgumentException()
                     }
                 }
                 ?.joinToString(separator = "")

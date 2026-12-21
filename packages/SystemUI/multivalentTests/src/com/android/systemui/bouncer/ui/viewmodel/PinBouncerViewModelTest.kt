@@ -16,6 +16,8 @@
 
 package com.android.systemui.bouncer.ui.viewmodel
 
+import android.app.admin.DevicePolicyManager
+import android.content.pm.UserInfo
 import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
 import android.provider.Settings
@@ -58,6 +60,7 @@ import com.android.systemui.res.R
 import com.android.systemui.scene.domain.interactor.sceneInteractor
 import com.android.systemui.scene.shared.model.Overlays
 import com.android.systemui.testKosmos
+import com.android.systemui.user.data.repository.fakeUserRepository
 import com.android.systemui.user.domain.interactor.selectedUserInteractor
 import com.google.android.msdl.data.model.MSDLToken
 import com.google.common.truth.Truth.assertThat
@@ -110,10 +113,10 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     @Test
     fun onShown() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
             assertThat(underTest.authenticationMethod).isEqualTo(AuthenticationMethodModel.Pin)
         }
 
@@ -295,7 +298,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             model.onPinButtonClicked(digit)
             val second = model.digitMap
             assertThat(second).isNotSameInstanceAs(first)
-            assertThat(model.pinInput.value.getPin()).containsExactly(digit, digit)
+            assertThat(model.pinInput.value.length).isEqualTo(2)
             assertThat((0..9).map { second[it] }.sorted()).isEqualTo((0..9).toList())
 
             model.onBackspaceButtonClicked()
@@ -315,33 +318,122 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_FOCUS_ANYTHING_ON_BOUNCER_2)
-    fun scrambling_enterUsesDisplayedPosition_numberKeysStayLiteral() {
+    fun switchingPinUsers_clearsDigitsAndReadsNewOwnersSetting() =
+        kosmos.runTest {
+            val first = fakeUserRepository.getSelectedUserInfo()
+            val second = UserInfo(first.id + 1, "other", 0)
+            fakeUserRepository.setUserInfos(listOf(first, second))
+            setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+            Settings.Secure.putIntForUser(
+                context.contentResolver,
+                Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY,
+                0,
+                second.id,
+            )
+            val model = createViewModel(AuthenticationMethodModel.Pin)
+            model.activateIn(testScope)
+            runCurrent()
+            model.onPinButtonClicked(8)
+            val previous = model.digitMap
+
+            fakeUserRepository.setSelectedUserInfo(second)
+            runCurrent()
+
+            assertThat(model.pinInput.value.isEmpty()).isTrue()
+            val current = model.digitMap
+            assertThat(current).isNotSameInstanceAs(previous)
+            assertThat((0..9).map { current[it] }).isEqualTo((0..9).toList())
+            model.onPinButtonClicked(3)
+            assertThat(model.digitMap).isSameInstanceAs(current)
+        }
+
+    @Test
+    fun invalidDigitsAndOverflow_doNotChangeInputOrLayout() {
         setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
         val model = createViewModel(AuthenticationMethodModel.Pin)
-        model.onButtonFocusChanged(PinBouncerButton.Digit(0), isFocused = true)
-        val first = model.digitMap[0]
-        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
-        // A second Enter before the new labels have been composed must be ignored.
-        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
-        assertThat(model.pinInput.value.getPin()).containsExactly(first)
-        val second = model.digitMap[0]
-        model.onLayoutDisplayed(model.digitMap)
-        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
-        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_4)
-        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_NUMPAD_0)
-        val beforeLockout = model.digitMap
-        isInputEnabled = false
-        model.onPinButtonClicked(1)
+        val initial = model.digitMap
+        assertThat(model.onPinButtonClicked(-1)).isNull()
+        assertThat(model.onPinButtonClicked(10)).isNull()
+        assertThat(model.digitMap).isSameInstanceAs(initial)
+        assertThat(model.pinInput.value.isEmpty()).isTrue()
+
+        repeat(DevicePolicyManager.MAX_PASSWORD_LENGTH) { model.onPinButtonClicked(0) }
+        val full = model.digitMap
+        assertThat(model.onPinButtonClicked(1)).isNull()
+        assertThat(model.digitMap).isSameInstanceAs(full)
+        assertThat(model.pinInput.value.length).isEqualTo(DevicePolicyManager.MAX_PASSWORD_LENGTH)
         model.onBackspaceButtonClicked()
-        assertThat(model.digitMap).isSameInstanceAs(beforeLockout)
-        assertThat(model.pinInput.value.getPin()).containsExactly(first, second, 4, 0).inOrder()
+        assertThat(model.onPinButtonClicked(1)).isEqualTo(DevicePolicyManager.MAX_PASSWORD_LENGTH - 1)
+        model.onBackspaceButtonLongPressed()
     }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FOCUS_ANYTHING_ON_BOUNCER_2)
+    fun scrambling_enterUsesDisplayedPosition_numberKeysStayLiteral() =
+        kosmos.runTest {
+            setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+            val model = createViewModel(AuthenticationMethodModel.Pin)
+            model.activateIn(testScope)
+            val result by collectLastValue(authenticationInteractor.onAuthenticationResult)
+            lockDeviceAndOpenPinBouncer()
+            fun enter() {
+                model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER)
+                model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+            }
+            model.onButtonFocusChanged(PinBouncerButton.Digit(0), isFocused = true)
+            val first = model.digitMap[0]
+            enter()
+            enter() // The second press precedes the new labels.
+            assertThat(model.pinInput.value.length).isEqualTo(1)
+            val second = model.digitMap[0]
+            model.onLayoutDisplayed(model.digitMap.id)
+            enter()
+            model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_4)
+            model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_NUMPAD_0)
+            val beforeLockout = model.digitMap
+            isInputEnabled = false
+            model.onPinButtonClicked(1)
+            model.onBackspaceButtonClicked()
+            assertThat(model.digitMap).isSameInstanceAs(beforeLockout)
+            isInputEnabled = true
+            fakeAuthenticationRepository.overrideCredential(listOf(first, second, 4, 0))
+            model.onAuthenticateButtonClicked()
+            assertThat(result?.isSuccessful).isTrue()
+        }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FOCUS_ANYTHING_ON_BOUNCER_2)
+    fun scrambling_heldEnterDoesNotActivateNewLabel() {
+        setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+        val model = createViewModel(AuthenticationMethodModel.Pin)
+        model.onButtonFocusChanged(PinBouncerButton.Digit(1), isFocused = true)
+        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER)
+        model.onPinButtonClicked(3)
+        model.onLayoutDisplayed(model.digitMap.id)
+        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER) // Auto-repeat.
+        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+        assertThat(model.pinInput.value.length).isEqualTo(1)
+    }
+
+    @Test
+    fun deactivation_discardsPartialEntryAndOldLayout() =
+        kosmos.runTest {
+            setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+            val model = createViewModel(AuthenticationMethodModel.Pin)
+            val activation = model.activateIn(testScope)
+            runCurrent()
+            model.onPinButtonClicked(8)
+            val lastLayout = model.digitMap
+            activation.cancel()
+            runCurrent()
+            assertThat(model.pinInput.value.isEmpty()).isTrue()
+            assertThat(model.digitMap).isNotSameInstanceAs(lastLayout)
+        }
 
     @Test
     fun onPinButtonClicked() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
             verify(onIntentionalUserInputMock, never()).invoke()
@@ -349,27 +441,28 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             underTest.onPinButtonClicked(1)
 
             verify(onIntentionalUserInputMock, times(1)).invoke()
-            assertThat(pin).containsExactly(1)
+            assertThat(pinLength).isEqualTo(1)
         }
 
     @Test
     fun onBackspaceButtonClicked() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
             underTest.onPinButtonClicked(1)
-            assertThat(pin).hasSize(1)
+            assertThat(pinLength).isEqualTo(1)
 
             underTest.onBackspaceButtonClicked()
 
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
         }
 
     @Test
     fun onPinEdit() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val result by collectLastValue(authenticationInteractor.onAuthenticationResult)
+            fakeAuthenticationRepository.overrideCredential(listOf(1, 4, 5, 5))
             lockDeviceAndOpenPinBouncer()
 
             underTest.onPinButtonClicked(1)
@@ -380,14 +473,16 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             underTest.onPinButtonClicked(4)
             underTest.onPinButtonClicked(5)
 
-            assertThat(pin).containsExactly(1, 4, 5).inOrder()
+            underTest.onPinButtonClicked(5)
+            underTest.onAuthenticateButtonClicked()
+            assertThat(result?.isSuccessful).isTrue()
         }
 
     @Test
     fun onBackspaceButtonLongPressed() =
         kosmos.runTest {
             val currentOverlays by collectLastValue(sceneInteractor.currentOverlays)
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
             underTest.onPinButtonClicked(1)
@@ -398,7 +493,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
 
             underTest.onBackspaceButtonLongPressed()
 
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
             assertThat(currentOverlays).contains(Overlays.Bouncer)
         }
 
@@ -408,7 +503,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             val authResult by collectLastValue(authenticationInteractor.onAuthenticationResult)
             lockDeviceAndOpenPinBouncer()
 
-            FakeAuthenticationRepository.DEFAULT_PIN.forEach(underTest::onPinButtonClicked)
+            FakeAuthenticationRepository.DEFAULT_PIN.forEach { underTest.onPinButtonClicked(it) }
 
             underTest.onAuthenticateButtonClicked()
 
@@ -419,7 +514,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     fun onAuthenticateButtonClicked_whenWrong() =
         kosmos.runTest {
             val currentOverlays by collectLastValue(sceneInteractor.currentOverlays)
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
             underTest.onPinButtonClicked(1)
@@ -430,7 +525,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
 
             underTest.onAuthenticateButtonClicked()
 
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
             assertThat(currentOverlays).contains(Overlays.Bouncer)
         }
 
@@ -438,7 +533,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     fun onAuthenticateButtonClicked_correctAfterWrong() =
         kosmos.runTest {
             val authResult by collectLastValue(authenticationInteractor.onAuthenticationResult)
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             lockDeviceAndOpenPinBouncer()
 
             underTest.onPinButtonClicked(1)
@@ -447,11 +542,11 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             underTest.onPinButtonClicked(4)
             underTest.onPinButtonClicked(5) // PIN is now wrong!
             underTest.onAuthenticateButtonClicked()
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
             assertThat(authResult?.isSuccessful).isFalse()
 
             // Enter the correct PIN:
-            FakeAuthenticationRepository.DEFAULT_PIN.forEach(underTest::onPinButtonClicked)
+            FakeAuthenticationRepository.DEFAULT_PIN.forEach { underTest.onPinButtonClicked(it) }
 
             underTest.onAuthenticateButtonClicked()
 
@@ -472,9 +567,30 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             val authResult by collectLastValue(authenticationInteractor.onAuthenticationResult)
             lockDeviceAndOpenPinBouncer()
 
-            FakeAuthenticationRepository.DEFAULT_PIN.forEach(underTest::onPinButtonClicked)
+            FakeAuthenticationRepository.DEFAULT_PIN.forEach { underTest.onPinButtonClicked(it) }
 
             assertThat(authResult?.isSuccessful).isTrue()
+        }
+
+    @Test
+    fun onAutoConfirm_whenLengthIsHidden_verifierChecksLength() =
+        kosmos.runTest {
+            val pin = listOf(0, 1, 1, 3, 4, 5, 6)
+            fakeAuthenticationRepository.overrideCredential(pin)
+            val autoConfirmEnabled by
+                collectLastValue(authenticationInteractor.isAutoConfirmEnabled)
+            val result by collectLastValue(authenticationInteractor.onAuthenticationResult)
+            fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(true)
+            lockDeviceAndOpenPinBouncer()
+            assertThat(autoConfirmEnabled).isTrue()
+            assertThat(underTest.hintedPinLength.value).isNull()
+
+            pin.dropLast(1).forEach { underTest.onPinButtonClicked(it) }
+            runCurrent()
+            assertThat(result).isNull()
+            assertThat(underTest.pinInput.value.length).isEqualTo(pin.size - 1)
+            underTest.onPinButtonClicked(pin.last())
+            assertThat(result?.isSuccessful).isTrue()
         }
 
     @Test
@@ -487,7 +603,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
                 collectLastValue(authenticationInteractor.isAutoConfirmEnabled)
 
             val currentOverlays by collectLastValue(sceneInteractor.currentOverlays)
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(true)
 
             assertThat(autoConfirmEnabled).isTrue()
@@ -500,7 +616,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
                 FakeAuthenticationRepository.DEFAULT_PIN.last() + 1
             ) // PIN is now wrong!
 
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
             assertThat(currentOverlays).contains(Overlays.Bouncer)
         }
 
@@ -572,7 +688,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
             val underTest = createViewModel(AuthenticationMethodModel.Pin)
             underTest.activateIn(testScope)
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(true)
             val hintedPinLength by collectLastValue(underTest.hintedPinLength)
             assertThat(hintedPinLength).isEqualTo(FakeAuthenticationRepository.HINTING_PIN_LENGTH)
@@ -595,24 +711,17 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             runCurrent()
 
             assertThat(underTest.digitMap).isSameInstanceAs(beforeRejectedClick)
-            assertThat(pin)
-                .isEqualTo(
-                    buildList {
-                        repeat(FakeAuthenticationRepository.HINTING_PIN_LENGTH) { index ->
-                            add(index + 1)
-                        }
-                    }
-                )
+            assertThat(pinLength).isEqualTo(FakeAuthenticationRepository.HINTING_PIN_LENGTH)
 
             fakeAuthenticationRepository.unpauseCredentialChecking()
             runCurrent()
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
         }
 
     @Test
     fun onPinButtonClicked_whenPinNotHinted_doesNotIgnoreClick() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(false)
             val hintedPinLength by collectLastValue(underTest.hintedPinLength)
             assertThat(hintedPinLength).isNull()
@@ -623,15 +732,16 @@ class PinBouncerViewModelTest : SysuiTestCase() {
                 runCurrent()
             }
 
-            assertThat(pin).hasSize(FakeAuthenticationRepository.HINTING_PIN_LENGTH + 1)
+            assertThat(pinLength).isEqualTo(FakeAuthenticationRepository.HINTING_PIN_LENGTH + 1)
         }
 
     @Test
     fun onKeyboardInput_pinInput_isUpdated() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val result by collectLastValue(authenticationInteractor.onAuthenticationResult)
             lockDeviceAndOpenPinBouncer()
-            val expectedPin = FakeAuthenticationRepository.WRONG_PIN.take(4).toTypedArray()
+            val expectedPin = FakeAuthenticationRepository.WRONG_PIN.take(4)
+            fakeAuthenticationRepository.overrideCredential(expectedPin)
 
             // Enter the PIN using NUM pad and normal number keyboard events
             pressKey(KEYCODE_0 + expectedPin[0])
@@ -647,13 +757,14 @@ class PinBouncerViewModelTest : SysuiTestCase() {
 
             pressKey(KEYCODE_NUMPAD_0 + expectedPin[3])
 
-            assertThat(pin).containsExactly(*expectedPin).inOrder()
+            underTest.onAuthenticateButtonClicked()
+            assertThat(result?.isSuccessful).isTrue()
         }
 
     @Test
     fun onKeyboardInput_submitOnEnter_wrongPin() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             val authResult by collectLastValue(authenticationInteractor.onAuthenticationResult)
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(false)
             lockDeviceAndOpenPinBouncer()
@@ -662,19 +773,19 @@ class PinBouncerViewModelTest : SysuiTestCase() {
 
             wrongPin.forEach { pressKey(KEYCODE_0 + it) }
 
-            assertThat(pin).containsExactly(*wrongPin).inOrder()
+            assertThat(pinLength).isEqualTo(wrongPin.size)
 
             assertThat(underTest.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER)).isTrue()
             assertThat(underTest.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)).isTrue()
 
             assertThat(authResult?.isSuccessful).isFalse()
-            assertThat(pin).isEmpty()
+            assertThat(pinLength).isEqualTo(0)
         }
 
     @Test
     fun onKeyboardInput_submitOnEnter_correctPin() =
         kosmos.runTest {
-            val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
+            val pinLength by collectLastValue(underTest.pinInput.map { it.length })
             val authResult by collectLastValue(authenticationInteractor.onAuthenticationResult)
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(false)
             lockDeviceAndOpenPinBouncer()
@@ -683,7 +794,7 @@ class PinBouncerViewModelTest : SysuiTestCase() {
 
             correctPin.forEach { pressKey(KEYCODE_0 + it) }
 
-            assertThat(pin).containsExactly(*correctPin).inOrder()
+            assertThat(pinLength).isEqualTo(correctPin.size)
 
             assertThat(underTest.onKeyEvent(KeyEventType.KeyDown, KEYCODE_ENTER)).isTrue()
             assertThat(underTest.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)).isTrue()
