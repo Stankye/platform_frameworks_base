@@ -23,11 +23,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.KeyEventType
 import com.android.systemui.authentication.shared.model.AuthenticationMethodModel
 import com.android.systemui.authentication.shared.model.AuthenticationResult
-import com.android.systemui.authentication.shared.model.PinSnapshot
 import com.android.systemui.bouncer.domain.interactor.BouncerInteractor
 import com.android.systemui.bouncer.ui.helper.BouncerHapticPlayer
 import com.android.systemui.lifecycle.HydratedActivatable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 
 sealed class AuthMethodBouncerViewModel(
     protected val interactor: BouncerInteractor,
@@ -84,13 +86,12 @@ sealed class AuthMethodBouncerViewModel(
      */
     open val showSignInButton: Boolean = false
 
-    private val authenticationRequests = AuthenticationRequestQueue(AuthenticationRequest::discard)
+    private val authenticationRequests = Channel<AuthenticationRequest>(Channel.BUFFERED)
 
     override suspend fun onActivated(): Nothing {
         try {
-            authenticationRequests.collectLatest { request ->
+            authenticationRequests.receiveAsFlow().collectLatest { request ->
                 if (!isInputEnabled()) {
-                    request.discard()
                     return@collectLatest
                 }
 
@@ -194,12 +195,8 @@ sealed class AuthMethodBouncerViewModel(
      * @see BouncerInteractor.authenticate
      */
     fun tryAuthenticate(input: List<Any> = getInput(), useAutoConfirm: Boolean = false) {
-        authenticationRequests.submit(AuthenticationRequest(input, useAutoConfirm))
+        authenticationRequests.trySend(AuthenticationRequest(input, useAutoConfirm))
     }
 
-    private class AuthenticationRequest(val input: List<Any>, val useAutoConfirm: Boolean) {
-        fun discard() {
-            (input as? PinSnapshot)?.close()
-        }
-    }
+    private data class AuthenticationRequest(val input: List<Any>, val useAutoConfirm: Boolean)
 }

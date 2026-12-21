@@ -21,11 +21,19 @@ import com.android.systemui.bouncer.ui.viewmodel.EntryToken.ClearAll
 import com.android.systemui.bouncer.ui.viewmodel.EntryToken.Digit
 
 /**
- * Immutable animation state for the PIN display. Digit values stay out of this model.
+ * Immutable pin input state.
  *
- * Each [Digit] identifies a dot. A [ClearAll] marker starts each entry, including the first.
- * The display keeps tokens for up to two entries so it can finish animating a rejected attempt
- * while the user starts the next one.
+ * The input is a hybrid of state ([Digit]) and event ([ClearAll]) tokens. The [ClearAll] token can
+ * be interpreted as a watermark, indicating that the current input up to that point is deleted
+ * (after a auth failure or when long-pressing the delete button). Therefore, [Digit]s following a
+ * [ClearAll] make up the next pin input entry. Up to two complete pin inputs are memoized.
+ *
+ * This is required when auto-confirm rejects the input, and the last digit will be animated-in at
+ * the end of the input, concurrently with the staggered clear-all animation starting to play at the
+ * beginning of the input.
+ *
+ * The input is guaranteed to always contain a initial [ClearAll] token as a sentinel, thus clients
+ * can always assume there is a 'ClearAll' watermark available.
  */
 data class PinInputViewModel(
     @get:VisibleForTesting(otherwise = VisibleForTesting.PRIVATE) val input: List<EntryToken>
@@ -36,11 +44,12 @@ data class PinInputViewModel(
             "EntryTokens are not sorted by their sequenceNumber"
         }
     }
-
-    /** Number of dots following the most recent [ClearAll] marker. */
-    val length: Int = input.lastIndex - input.indexOfLast { it is ClearAll }
-
-    /** Append [newToken], retaining only the entries needed for animation. */
+    /**
+     * [PinInputViewModel] with [previousInput] and appended [newToken].
+     *
+     * [previousInput] is trimmed so that the new [PinBouncerViewModel] contains at most two pin
+     * inputs.
+     */
     private constructor(
         previousInput: List<EntryToken>,
         newToken: EntryToken
@@ -53,7 +62,9 @@ data class PinInputViewModel(
         }
     )
 
-    fun append(): PinInputViewModel = PinInputViewModel(input, Digit())
+    fun append(digit: Int): PinInputViewModel {
+        return PinInputViewModel(input, Digit(digit))
+    }
 
     /**
      * Delete last digit.
@@ -75,11 +86,19 @@ data class PinInputViewModel(
         return PinInputViewModel(input, ClearAll())
     }
 
-    fun isEmpty(): Boolean = length == 0
+    /** Whether the current pin is empty. */
+    fun isEmpty(): Boolean {
+        return input.last() is ClearAll
+    }
+
+    /** The current pin, or an empty list if [isEmpty]. */
+    fun getPin(): List<Int> {
+        return getDigits(mostRecentClearAll()).map { it.input }
+    }
 
     /**
-     * The dot tokens following the specified [ClearAll] marker, up to the next marker or the
-     * end of the input.
+     * The digits following the specified [ClearAll] marker, up to the next marker or the end of the
+     * input.
      *
      * Returns an empty list if the [ClearAll] is not in the input.
      */
@@ -110,8 +129,13 @@ data class PinInputViewModel(
 sealed interface EntryToken : Comparable<EntryToken> {
     val sequenceNumber: Int
 
-    /** A unique animation key, including when a deleted dot is replaced in the same slot. */
-    data class Digit(override val sequenceNumber: Int = nextSequenceNumber++) : EntryToken
+    /** The pin bouncer [input] as digits 0-9. */
+    data class Digit(val input: Int, override val sequenceNumber: Int = nextSequenceNumber++) :
+        EntryToken {
+        init {
+            check(input in 0..9)
+        }
+    }
 
     /**
      * Marker to indicate the input is completely cleared, and subsequent [EntryToken]s mark a new

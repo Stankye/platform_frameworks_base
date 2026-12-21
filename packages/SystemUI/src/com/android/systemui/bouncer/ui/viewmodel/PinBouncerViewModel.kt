@@ -16,7 +16,6 @@
 
 package com.android.systemui.bouncer.ui.viewmodel
 
-import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.ext.settings.PinScramblingSettings
 import android.view.KeyEvent.KEYCODE_0
@@ -31,19 +30,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import com.android.app.tracing.coroutines.launchTraced as launch
-import com.android.internal.util.ArrayUtils
 import com.android.keyguard.PinShapeAdapter
 import com.android.keyguard.domain.interactor.KeyguardKeyboardInteractor
 import com.android.systemui.Flags
 import com.android.systemui.Flags.focusAnythingOnBouncer2
 import com.android.systemui.accessibility.domain.interactor.AccessibilityInteractor
 import com.android.systemui.authentication.shared.model.AuthenticationMethodModel
-import com.android.systemui.authentication.shared.model.PinSnapshot
 import com.android.systemui.bouncer.domain.interactor.BouncerInteractor
 import com.android.systemui.bouncer.domain.interactor.SimBouncerInteractor
 import com.android.systemui.bouncer.ui.helper.BouncerHapticPlayer
 import com.android.systemui.res.R
-import com.android.systemui.user.domain.interactor.SelectedUserInteractor
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
@@ -58,13 +54,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlin.random.Random
+import kotlin.random.asKotlinRandom
 
 /** Holds UI state and handles user input for the PIN code bouncer UI. */
 class PinBouncerViewModel
 @AssistedInject
 constructor(
-    private val applicationContext: Context,
-    private val selectedUserInteractor: SelectedUserInteractor,
+    applicationContext: Context,
+    selectedUserInteractor: com.android.systemui.user.domain.interactor.SelectedUserInteractor,
     interactor: BouncerInteractor,
     private val simBouncerInteractor: SimBouncerInteractor,
     keyguardKeyboardInteractor: KeyguardKeyboardInteractor,
@@ -124,26 +122,23 @@ constructor(
             interactor.hintedPinLength
         }
 
-    private var ownerId = selectedUserInteractor.getSelectedUserId()
+    private val secureRandom: Random = java.security.SecureRandom().asKotlinRandom()
 
-    private fun newLayout() =
-        PinPadLayout(isPinScramblingEnabled(applicationContext, authenticationMethod, ownerId))
-
-    var digitMap by mutableStateOf(newLayout())
-        private set
-
-    // Hardware Enter can arrive between a layout change and the next composition.
-    private var displayedLayoutId = digitMap.id
-
-    fun onLayoutDisplayed(id: Any) {
-        displayedLayoutId = id
+    val digitMap: IntArray = run {
+        val map = IntArray(10) { i -> i }
+        val userId = selectedUserInteractor.getSelectedUserId()
+        if (isPinScramblingEnabled(applicationContext, authenticationMethod, userId)) {
+            map.shuffle(secureRandom)
+        }
+        map
     }
 
-    // Only animation markers leave the view model via pinInput. Never put PIN values in Compose.
-    private val pin = ArrayUtils.newNonMovableByteArray(DevicePolicyManager.MAX_PASSWORD_LENGTH)
     private val mutablePinInput = MutableStateFlow(PinInputViewModel.empty())
-    val pinInput = mutablePinInput.asStateFlow()
-    val enteredPinLength by pinInput.map { it.length }.hydratedStateOf(initialValue = 0)
+
+    /** Currently entered pin keys. */
+    val pinInput: StateFlow<PinInputViewModel> = mutablePinInput
+    /** The length of the currently inputted PIN so far. */
+    val enteredPinLength: Int by pinInput.map { it.getPin().size }.hydratedStateOf(initialValue = 0)
 
     private val _hintedPinLength = MutableStateFlow<Int?>(null)
     /** The length of the PIN for which we should show a hint. */
@@ -194,8 +189,8 @@ constructor(
                 !isLegacyFocused &&
                 !wasSuccessfullyAuthenticated
 
-    private var focusedButton: PinBouncerButton? = null
-    private val confirmKey = PinPadConfirmKey()
+    /** The pin bat which has focus at the moment, or null if no pin pad button has focus. */
+    private var focusedButton: PinBouncerButton? by mutableStateOf<PinBouncerButton?>(null)
 
     /** Appearance of the backspace button. */
     val backspaceButtonAppearance: ActionButtonAppearance by
@@ -227,16 +222,6 @@ constructor(
             launch { super.onActivated() }
                 .invokeOnCompletion { simBouncerInteractor.resetSimPukUserInput() }
             launch {
-                // A switch between two PIN users can keep the same view model alive.
-                selectedUserInteractor.selectedUser.collect { userId ->
-                    if (userId != ownerId) {
-                        ownerId = userId
-                        resetKeypad()
-                        if (isSimAreaVisible) simBouncerInteractor.resetSimPukUserInput()
-                    }
-                }
-            }
-            launch {
                 requests.receiveAsFlow().collect { request ->
                     when (request) {
                         is OnErrorDialogDismissed -> {
@@ -244,12 +229,9 @@ constructor(
                         }
                         is OnAuthenticateButtonClickedForSim -> {
                             isSimUnlockingDialogVisible.value = true
-                            try {
-                                snapshot().use { simBouncerInteractor.verifySim(it) }
-                            } finally {
-                                isSimUnlockingDialogVisible.value = false
-                                clearInput()
-                            }
+                            simBouncerInteractor.verifySim(getInput())
+                            isSimUnlockingDialogVisible.value = false
+                            clearInput()
                         }
                     }
                 }
@@ -273,15 +255,7 @@ constructor(
         }
     }
 
-    private fun resetKeypad() {
-        clearInput()
-        confirmKey.reset()
-        focusedButton = null
-        digitMap = newLayout()
-    }
-
     override suspend fun onDeactivated() {
-        resetKeypad()
         if (isBiometricSecondFactor) {
             interactor.onBiometricSecondFactorUiHidden()
         }
@@ -301,33 +275,22 @@ constructor(
     val isDigitButtonAnimationEnabled: StateFlow<Boolean> =
         _isDigitButtonAnimationEnabled.asStateFlow()
 
-    /** Returns the previous length for accessibility, or null if the input was rejected. */
-    fun onPinButtonClicked(input: Int): Int? {
-        if (ownerId != selectedUserInteractor.getSelectedUserId()) return null
-        val state = pinInput.value
-        val hint = hintedPinLength.value
-        if (!isInputEnabled() || input !in 0..9 || state.length >= pin.size) return null
-        if (hint != null && state.length >= hint) return null
+    /** Notifies that the user clicked on a PIN button with the given digit value. */
+    fun onPinButtonClicked(input: Int) {
+        val pinInput = mutablePinInput.value
 
         onIntentionalUserInput()
-        pin[state.length] = input.toByte()
-        mutablePinInput.value = state.append()
-        digitMap = digitMap.afterEdit()
-        // Only some lengths have a visible hint. Otherwise the verifier checks the actual length.
-        val canAutoConfirm = hint == null || state.length + 1 == hint
-        if (!isSimAreaVisible && isAutoConfirmEnabled.value && canAutoConfirm) {
+
+        val maxInputLength = hintedPinLength.value ?: Int.MAX_VALUE
+        if (pinInput.getPin().size < maxInputLength) {
+            mutablePinInput.value = pinInput.append(input)
             tryAuthenticate(useAutoConfirm = true)
         }
-        return state.length
     }
 
     /** Notifies that the user clicked the backspace button. */
     fun onBackspaceButtonClicked() {
-        val state = pinInput.value
-        if (!isInputEnabled() || state.isEmpty()) return
-        pin[state.length - 1] = 0
-        mutablePinInput.value = state.deleteLast()
-        digitMap = digitMap.afterEdit()
+        mutablePinInput.value = mutablePinInput.value.deleteLast()
     }
 
     fun onBackspaceButtonPressed() {
@@ -339,14 +302,11 @@ constructor(
     /** Notifies that the user long-pressed the backspace button. */
     fun onBackspaceButtonLongPressed() {
         bouncerHapticPlayer.playDeleteKeyLongPressedFeedback()
-        if (!isInputEnabled() || mutablePinInput.value.isEmpty()) return
         clearInput()
-        digitMap = digitMap.afterEdit()
     }
 
     /** Notifies that the user clicked the "enter" button. */
     fun onAuthenticateButtonClicked() {
-        if (!isInputEnabled() || ownerId != selectedUserInteractor.getSelectedUserId()) return
         if (authenticationMethod == AuthenticationMethodModel.Sim) {
             requests.trySend(OnAuthenticateButtonClickedForSim)
         } else {
@@ -365,13 +325,12 @@ constructor(
     }
 
     override fun clearInput() {
-        ArrayUtils.zeroize(pin)
         mutablePinInput.value = mutablePinInput.value.clearAll()
     }
 
-    private fun snapshot() = PinSnapshot(pin, pinInput.value.length, ownerId)
-
-    override fun getInput(): List<Any> = snapshot()
+    override fun getInput(): List<Any> {
+        return mutablePinInput.value.getPin()
+    }
 
     private fun computeBackspaceButtonAppearance(
         pinInput: PinInputViewModel,
@@ -393,12 +352,18 @@ constructor(
      */
     override fun onKeyEvent(type: KeyEventType, keyCode: Int): Boolean {
         if (isConfirmKey(keyCode)) {
-            val button = if (focusAnythingOnBouncer2()) focusedButton else null
-            if (confirmKey.shouldActivate(type, keyCode, button, displayedLayoutId, digitMap)) {
-                when (button) {
-                    is PinBouncerButton.Digit -> onPinButtonClicked(digitMap[button.position])
-                    is PinBouncerButton.Backspace -> onBackspaceButtonClicked()
-                    else -> onAuthenticateButtonClicked()
+            if (type == KeyEventType.KeyUp) {
+                if (focusAnythingOnBouncer2()) {
+                    val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
+                    if (focusedDigitButton != null) {
+                        onPinButtonClicked(focusedDigitButton.digit)
+                    } else if (focusedButton is PinBouncerButton.Backspace) {
+                        onBackspaceButtonClicked()
+                    } else {
+                        onAuthenticateButtonClicked()
+                    }
+                } else {
+                    onAuthenticateButtonClicked()
                 }
             }
             return true
@@ -474,7 +439,13 @@ constructor(
             return
         }
 
-        focusedButton = if (isFocused) button else null
+        if (!isFocused) {
+            this.focusedButton = null
+        }
+
+        if (isFocused) {
+            this.focusedButton = button
+        }
     }
 
     override fun onBouncerContentFocusChanged(hasFocus: Boolean) {
@@ -554,39 +525,9 @@ enum class ActionButtonAppearance {
 
 /** Represents a button on the PIN pad of the PinBouncer. */
 sealed interface PinBouncerButton {
-    // Focus stays at the same position when the labels change.
-    data class Digit(val position: Int) : PinBouncerButton
+    data class Digit(val digit: Int) : PinBouncerButton
 
     class Backspace : PinBouncerButton
 
     class Confirm : PinBouncerButton
-}
-
-/** A held confirm key must never activate a different button or a newly displayed digit. */
-internal class PinPadConfirmKey {
-    private class Press(val code: Int, val button: PinBouncerButton?, val layoutId: Any)
-
-    private var press: Press? = null
-
-    fun reset() {
-        press = null
-    }
-
-    fun shouldActivate(
-        type: KeyEventType,
-        code: Int,
-        button: PinBouncerButton?,
-        displayedId: Any,
-        layout: PinPadLayout,
-    ): Boolean {
-        if (type == KeyEventType.KeyDown && press == null) {
-            press = Press(code, button, displayedId)
-        }
-        if (type != KeyEventType.KeyUp) return false
-        val down = press ?: return false
-        reset()
-        if (down.code != code || down.button != button) return false
-        return button !is PinBouncerButton.Digit ||
-            (down.layoutId === displayedId && displayedId === layout.id)
-    }
 }

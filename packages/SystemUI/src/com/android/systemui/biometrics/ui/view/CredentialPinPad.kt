@@ -47,7 +47,6 @@ import com.android.systemui.bouncer.ui.composable.ActionButton
 import com.android.systemui.bouncer.ui.composable.DigitButton
 import com.android.systemui.bouncer.ui.viewmodel.ActionButtonAppearance
 import com.android.systemui.bouncer.ui.viewmodel.PinBouncerButton
-import com.android.systemui.bouncer.ui.viewmodel.PinPadLayout
 import com.android.systemui.common.shared.model.ContentDescription
 import com.android.systemui.common.shared.model.Icon
 import com.android.systemui.res.R
@@ -55,12 +54,12 @@ import kotlin.math.min
 
 @Composable
 fun CredentialPinPad(
-    onDigitClick: (Int) -> Unit,
+    onDigitClick: (String) -> Unit,
     onDeleteClick: () -> Unit,
     onEnterClick: () -> Unit,
     isInputEnabled: Boolean,
     deleteButtonAppearance: ActionButtonAppearance,
-    digitMap: PinPadLayout,
+    digitMap: IntArray,
     isDigitButtonAnimationEnabled: Boolean,
     verticalSpacing: Dp = 8.dp,
     horizontalSpacing: Dp = 14.dp,
@@ -77,11 +76,11 @@ fun CredentialPinPad(
                     for (i in 0 until 3) {
                         Row(horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)) {
                             for (j in 1..3) {
-                                val position = (i * 3) + j
+                                val digit = digitMap[(i * 3) + j]
                                 DigitButton(
-                                    digit = digitMap[position],
+                                    digit = digit,
                                     isInputEnabled = isInputEnabled,
-                                    onClicked = onDigitClick,
+                                    onClicked = { onDigitClick(digit.toString()) },
                                     onPointerDown = {}, // Hook up haptics here if needed
                                     scaling = { 1f },
                                     isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -91,7 +90,7 @@ fun CredentialPinPad(
                                         if (focusAnythingOnBouncer2()) {
                                             Modifier.onFocusChanged {
                                                 onButtonFocusChanged(
-                                                    PinBouncerButton.Digit(position),
+                                                    PinBouncerButton.Digit(digit),
                                                     it.isFocused,
                                                 )
                                             }
@@ -138,7 +137,7 @@ fun CredentialPinPad(
                         DigitButton(
                             digit = digitMap[0],
                             isInputEnabled = isInputEnabled,
-                            onClicked = onDigitClick,
+                            onClicked = { digit -> onDigitClick(digit.toString()) },
                             onPointerDown = {},
                             scaling = { 1f },
                             isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -147,7 +146,7 @@ fun CredentialPinPad(
                                 if (focusAnythingOnBouncer2()) {
                                     Modifier.onFocusChanged {
                                         onButtonFocusChanged(
-                                            PinBouncerButton.Digit(0),
+                                            PinBouncerButton.Digit(digitMap[0]),
                                             it.isFocused,
                                         )
                                     }
@@ -230,7 +229,7 @@ fun CredentialPinPad(
 
 @Composable
 fun PinDisplay(
-    pinLength: Int,
+    pinText: String,
     modifier: Modifier = Modifier,
     isKeyboardConnected: Boolean = false,
 ) {
@@ -257,6 +256,6 @@ fun PinDisplay(
                 modifier.height(pinInputHeight)
             },
     ) {
-        repeat(pinLength) { Box(modifier = bulletModifier) }
+        repeat(pinText.length) { Box(modifier = bulletModifier) }
     }
 }

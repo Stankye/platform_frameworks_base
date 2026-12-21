@@ -9,7 +9,6 @@ import com.android.keyguard.KeyguardUpdateMonitor
 import com.android.keyguard.KeyguardUpdateMonitor.BSF_TAG
 import com.android.keyguard.KeyguardUpdateMonitorCallback
 import com.android.systemui.authentication.shared.model.AuthenticationResult
-import com.android.systemui.authentication.shared.model.PinSnapshot
 import com.android.systemui.dagger.SysUISingleton
 import com.android.systemui.dagger.qualifiers.Application
 import com.android.systemui.dagger.qualifiers.Background
@@ -251,7 +250,6 @@ constructor(
         // The match may have been completed by a check that this one had to wait for.
         val pending = current as? Pending ?: return AuthenticationResult.SUCCEEDED
         val userId = pending.userId
-        if (input is PinSnapshot && input.userId != userId) return AuthenticationResult.SKIPPED
 
         if (tryAutoConfirm) {
             val settings = pinSettings.value
@@ -264,9 +262,7 @@ constructor(
             }
         }
 
-        val credential =
-            if (input is PinSnapshot) input.toCredential()
-            else LockscreenCredential.createPin(input.joinToString(""))
+        val credential = LockscreenCredential.createPin(input.joinToString(""))
         val result =
             try {
                 withContext(backgroundContext) {

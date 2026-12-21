@@ -34,7 +34,6 @@ import com.android.systemui.authentication.shared.model.AuthenticationMethodMode
 import com.android.systemui.authentication.shared.model.AuthenticationMethodModel.Pin
 import com.android.systemui.authentication.shared.model.AuthenticationMethodModel.Sim
 import com.android.systemui.authentication.shared.model.AuthenticationResult
-import com.android.systemui.authentication.shared.model.PinSnapshot
 import com.android.systemui.bouncer.data.repository.BouncerRepository
 import com.android.systemui.bouncer.shared.logging.BouncerUiEvent
 import com.android.systemui.bouncer.shared.model.BouncerInputSide
@@ -424,24 +423,20 @@ constructor(
         tryAutoConfirm: Boolean = false,
         authenticationMethod: AuthenticationMethodModel? = null,
     ): AuthenticationResult {
-        if (input.isEmpty() || authenticationInteractor.authenticationMethod.value == Sim) {
-            (input as? PinSnapshot)?.close()
+        if (input.isEmpty()) {
             return AuthenticationResult.SKIPPED
         }
 
-        // The check outlives the UI. Its completion owns the snapshot, even if await is cancelled.
-        val secondFactor = authenticationMethod == BiometricSecondFactorPin
-        val check =
-            applicationScope.async {
-                if (secondFactor) {
-                    biometricSecondFactorInteractor.authenticate(input, tryAutoConfirm)
-                } else {
-                    authenticationInteractor.authenticate(input, tryAutoConfirm)
-                }
-            }
-        if (input is PinSnapshot) check.invokeOnCompletion { input.close() }
-        val authResult = check.await()
-        if (secondFactor) {
+        if (authenticationInteractor.authenticationMethod.value == Sim) {
+            // SIM is authenticated in SimBouncerInteractor.
+            return AuthenticationResult.SKIPPED
+        }
+
+        if (authenticationMethod == BiometricSecondFactorPin) {
+            val authResult =
+                applicationScope
+                    .async { biometricSecondFactorInteractor.authenticate(input, tryAutoConfirm) }
+                    .await()
             // After a lockout or an expired fingerprint match, the bouncer asks for the primary
             // authentication method instead and shows a dialog.
             if (
@@ -452,6 +447,15 @@ constructor(
             }
             return authResult
         }
+
+        // Switching to the application scope here since this method is often called from
+        // view-models, whose lifecycle (and thus scope) is shorter than this interactor.
+        // This allows the task to continue running properly even when the calling scope has been
+        // cancelled.
+        val authResult =
+            applicationScope
+                .async { authenticationInteractor.authenticate(input, tryAutoConfirm) }
+                .await()
 
         if (
             authResult == AuthenticationResult.FAILED ||

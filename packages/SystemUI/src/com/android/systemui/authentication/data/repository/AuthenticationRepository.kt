@@ -160,12 +160,10 @@ interface AuthenticationRepository {
      * Checks the given [LockscreenCredential] to see if it's correct, returning an
      * [AuthenticationResultModel] representing what happened.
      *
-     * @param credentialOwnerId binds a submitted PIN to its owner across the dispatcher switch.
      * @param onEarlyMatched called once the credential is verified for the given userId
      */
     suspend fun checkCredential(
         credential: LockscreenCredential,
-        credentialOwnerId: Int? = null,
         onEarlyMatched: (Int) -> Unit,
     ): AuthenticationResultModel
 
@@ -398,11 +396,10 @@ constructor(
 
     override suspend fun checkCredential(
         credential: LockscreenCredential,
-        credentialOwnerId: Int?,
         onEarlyMatched: (Int) -> Unit,
     ): AuthenticationResultModel {
         return withContext(backgroundDispatcher) {
-            val userIdForAuth = credentialOwnerId ?: selectedUserId
+            val userIdForAuth = selectedUserId
             val response =
                 lockPatternUtils.checkCredential(credential, userIdForAuth) {
                     onEarlyMatched(userIdForAuth)
