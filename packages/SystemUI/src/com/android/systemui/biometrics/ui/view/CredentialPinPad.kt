@@ -47,6 +47,7 @@ import com.android.systemui.bouncer.ui.composable.ActionButton
 import com.android.systemui.bouncer.ui.composable.DigitButton
 import com.android.systemui.bouncer.ui.viewmodel.ActionButtonAppearance
 import com.android.systemui.bouncer.ui.viewmodel.PinBouncerButton
+import com.android.systemui.bouncer.ui.viewmodel.PinPadLayout
 import com.android.systemui.common.shared.model.ContentDescription
 import com.android.systemui.common.shared.model.Icon
 import com.android.systemui.res.R
@@ -59,7 +60,7 @@ fun CredentialPinPad(
     onEnterClick: () -> Unit,
     isInputEnabled: Boolean,
     deleteButtonAppearance: ActionButtonAppearance,
-    digitMap: IntArray,
+    digitMap: PinPadLayout,
     isDigitButtonAnimationEnabled: Boolean,
     verticalSpacing: Dp = 8.dp,
     horizontalSpacing: Dp = 14.dp,
@@ -76,11 +77,11 @@ fun CredentialPinPad(
                     for (i in 0 until 3) {
                         Row(horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)) {
                             for (j in 1..3) {
-                                val digit = digitMap[(i * 3) + j]
+                                val position = (i * 3) + j
                                 DigitButton(
-                                    digit = digit,
+                                    digit = digitMap[position],
                                     isInputEnabled = isInputEnabled,
-                                    onClicked = { onDigitClick(digit.toString()) },
+                                    onClicked = { digit -> onDigitClick(digit.toString()) },
                                     onPointerDown = {}, // Hook up haptics here if needed
                                     scaling = { 1f },
                                     isAnimationEnabled = isDigitButtonAnimationEnabled,
@@ -90,7 +91,7 @@ fun CredentialPinPad(
                                         if (focusAnythingOnBouncer2()) {
                                             Modifier.onFocusChanged {
                                                 onButtonFocusChanged(
-                                                    PinBouncerButton.Digit(digit),
+                                                    PinBouncerButton.Digit(position),
                                                     it.isFocused,
                                                 )
                                             }
@@ -146,7 +147,7 @@ fun CredentialPinPad(
                                 if (focusAnythingOnBouncer2()) {
                                     Modifier.onFocusChanged {
                                         onButtonFocusChanged(
-                                            PinBouncerButton.Digit(digitMap[0]),
+                                            PinBouncerButton.Digit(0),
                                             it.isFocused,
                                         )
                                     }

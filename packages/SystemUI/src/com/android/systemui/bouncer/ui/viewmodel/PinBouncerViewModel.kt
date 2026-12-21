@@ -54,8 +54,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlin.random.Random
-import kotlin.random.asKotlinRandom
 
 /** Holds UI state and handles user input for the PIN code bouncer UI. */
 class PinBouncerViewModel
@@ -122,15 +120,23 @@ constructor(
             interactor.hintedPinLength
         }
 
-    private val secureRandom: Random = java.security.SecureRandom().asKotlinRandom()
+    var digitMap by
+        mutableStateOf(
+            PinPadLayout(
+                isPinScramblingEnabled(
+                    applicationContext,
+                    authenticationMethod,
+                    selectedUserInteractor.getSelectedUserId(),
+                )
+            )
+        )
+        private set
 
-    val digitMap: IntArray = run {
-        val map = IntArray(10) { i -> i }
-        val userId = selectedUserInteractor.getSelectedUserId()
-        if (isPinScramblingEnabled(applicationContext, authenticationMethod, userId)) {
-            map.shuffle(secureRandom)
-        }
-        map
+    // Hardware Enter can arrive between a layout change and the next composition.
+    private var displayedDigitMap = digitMap
+
+    fun onLayoutDisplayed(layout: PinPadLayout) {
+        displayedDigitMap = layout
     }
 
     private val mutablePinInput = MutableStateFlow(PinInputViewModel.empty())
@@ -277,6 +283,7 @@ constructor(
 
     /** Notifies that the user clicked on a PIN button with the given digit value. */
     fun onPinButtonClicked(input: Int) {
+        if (!isInputEnabled()) return
         val pinInput = mutablePinInput.value
 
         onIntentionalUserInput()
@@ -284,13 +291,16 @@ constructor(
         val maxInputLength = hintedPinLength.value ?: Int.MAX_VALUE
         if (pinInput.getPin().size < maxInputLength) {
             mutablePinInput.value = pinInput.append(input)
+            digitMap = digitMap.afterEdit()
             tryAuthenticate(useAutoConfirm = true)
         }
     }
 
     /** Notifies that the user clicked the backspace button. */
     fun onBackspaceButtonClicked() {
+        if (!isInputEnabled() || mutablePinInput.value.isEmpty()) return
         mutablePinInput.value = mutablePinInput.value.deleteLast()
+        digitMap = digitMap.afterEdit()
     }
 
     fun onBackspaceButtonPressed() {
@@ -302,7 +312,9 @@ constructor(
     /** Notifies that the user long-pressed the backspace button. */
     fun onBackspaceButtonLongPressed() {
         bouncerHapticPlayer.playDeleteKeyLongPressedFeedback()
+        if (!isInputEnabled() || mutablePinInput.value.isEmpty()) return
         clearInput()
+        digitMap = digitMap.afterEdit()
     }
 
     /** Notifies that the user clicked the "enter" button. */
@@ -356,7 +368,8 @@ constructor(
                 if (focusAnythingOnBouncer2()) {
                     val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
                     if (focusedDigitButton != null) {
-                        onPinButtonClicked(focusedDigitButton.digit)
+                        if (displayedDigitMap !== digitMap) return true
+                        onPinButtonClicked(digitMap[focusedDigitButton.position])
                     } else if (focusedButton is PinBouncerButton.Backspace) {
                         onBackspaceButtonClicked()
                     } else {
@@ -525,7 +538,8 @@ enum class ActionButtonAppearance {
 
 /** Represents a button on the PIN pad of the PinBouncer. */
 sealed interface PinBouncerButton {
-    data class Digit(val digit: Int) : PinBouncerButton
+    // Focus stays at the same position when the labels change.
+    data class Digit(val position: Int) : PinBouncerButton
 
     class Backspace : PinBouncerButton
 

@@ -45,8 +45,11 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +62,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -143,6 +147,21 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
     val context = LocalContext.current
     val accessibilityManager = remember(context) { AccessibilityManager.getInstance(context) }
 
+    val digitMap = viewModel.digitMap
+    SideEffect { viewModel.onLayoutDisplayed(digitMap) }
+    val onDigitClicked: (Int) -> Unit = { digit ->
+        // Ignore a second tap on the old keypad while Compose is updating the labels.
+        if (digitMap === viewModel.digitMap && viewModel.isInputEnabled()) {
+            sendAccessibilityEvent(view = view, accessibilityManager = accessibilityManager) {
+                PinAccessibilityEvent.DigitAdded(
+                    pinLengthBeforeChange = viewModel.enteredPinLength,
+                    digitAdded = digit.takeUnless { viewModel.isPinEnhancedPrivacyEnabled.value },
+                )
+            }
+            viewModel.onPinButtonClicked(digit)
+        }
+    }
+
     val actionButtonBg = PinBouncerColors.actionButtonBg
     VerticalGrid(
         columns = columns,
@@ -163,20 +182,9 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
     ) {
         repeat(9) { index ->
             DigitButton(
-                digit = viewModel.digitMap[index + 1],
+                digit = digitMap[index + 1],
                 isInputEnabled = viewModel.isInputEnabled(),
-                onClicked = { digit ->
-                    sendAccessibilityEvent(
-                        view = view,
-                        accessibilityManager = accessibilityManager,
-                    ) {
-                        PinAccessibilityEvent.DigitAdded(
-                            pinLengthBeforeChange = viewModel.enteredPinLength,
-                            digitAdded = digit.takeUnless { viewModel.isPinEnhancedPrivacyEnabled.value },
-                        )
-                    }
-                    viewModel.onPinButtonClicked(digit)
-                },
+                onClicked = onDigitClicked,
                 scaling = buttonScaleAnimatables[index]::value,
                 isAnimationEnabled = isDigitButtonAnimationEnabled,
                 onPointerDown = viewModel::onDigitButtonDown,
@@ -185,7 +193,7 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
                     if (focusAnythingOnBouncer2())
                         Modifier.onFocusChanged {
                             viewModel.onButtonFocusChanged(
-                                PinBouncerButton.Digit(viewModel.digitMap[index + 1]),
+                                PinBouncerButton.Digit(index + 1),
                                 it.isFocused,
                             )
                         }
@@ -249,17 +257,9 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
         )
 
         DigitButton(
-            digit = viewModel.digitMap[0],
+            digit = digitMap[0],
             isInputEnabled = viewModel.isInputEnabled(),
-            onClicked = { digit ->
-                sendAccessibilityEvent(view = view, accessibilityManager = accessibilityManager) {
-                    PinAccessibilityEvent.DigitAdded(
-                        pinLengthBeforeChange = viewModel.enteredPinLength,
-                        digitAdded = digit.takeUnless { viewModel.isPinEnhancedPrivacyEnabled.value },
-                    )
-                }
-                viewModel.onPinButtonClicked(digit)
-            },
+            onClicked = onDigitClicked,
             scaling = buttonScaleAnimatables[10]::value,
             isAnimationEnabled = isDigitButtonAnimationEnabled,
             onPointerDown = viewModel::onDigitButtonDown,
@@ -268,7 +268,7 @@ fun PinPad(viewModel: PinBouncerViewModel, verticalSpacing: Dp, modifier: Modifi
                 if (focusAnythingOnBouncer2())
                     Modifier.onFocusChanged {
                         viewModel.onButtonFocusChanged(
-                            PinBouncerButton.Digit(viewModel.digitMap[0]),
+                            PinBouncerButton.Digit(0),
                             it.isFocused,
                         )
                     }
@@ -490,7 +490,7 @@ private fun PinPadButton(
                 .pinPadButtonInput(
                     isEnabled = isEnabled,
                     onPointerDown = onPointerDown,
-                    onClicked = onClicked,
+                    clickState = rememberUpdatedState(onClicked),
                     onClickLabel = onClickLabel,
                     onLongPressed = onLongPressed,
                     onLongClickLabel = onLongClickLabel,
@@ -513,7 +513,7 @@ private fun PinPadButton(
 private fun Modifier.pinPadButtonInput(
     isEnabled: Boolean,
     onPointerDown: () -> Unit,
-    onClicked: () -> Unit,
+    clickState: State<() -> Unit>,
     onClickLabel: String?,
     onLongPressed: (() -> Unit)?,
     onLongClickLabel: String?,
@@ -521,6 +521,7 @@ private fun Modifier.pinPadButtonInput(
     indication: Indication?,
     additionalSemantics: SemanticsPropertyReceiver.() -> Unit = {},
 ): Modifier {
+    val onClicked = clickState.value
     // clearAndSetSemantics is used to ensure that only one node is created for this element in the
     // semantics tree. `semantics(mergeDescendants = true)` did not have the desired effect (see
     // b/522795336 for details).
@@ -549,7 +550,7 @@ private fun Modifier.pinPadButtonInput(
         .thenIf(isEnabled) {
             Modifier.indication(interactionSource, indication).pointerInput(
                 onPointerDown,
-                onClicked,
+                clickState,
                 onClickLabel,
                 onLongPressed,
                 onLongClickLabel,
@@ -574,11 +575,17 @@ private fun Modifier.pinPadButtonInput(
                         var longClickJob: Job? = null
 
                         var downInteraction: PressInteraction.Press? = null
+                        var pressedPointer: PointerId? = null
+                        var clickOnDown: (() -> Unit)? = null
 
                         while (true) {
                             val event = awaitPointerEvent()
                             event.changes.fastForEach { change ->
-                                if (change.changedToDown()) {
+                                if (change.changedToDown() && pressedPointer == null) {
+                                    // Keep the original layout's callback across a reshuffle.
+                                    // Releasing a held key must never enter its new label.
+                                    pressedPointer = change.id
+                                    clickOnDown = clickState.value
                                     downPosition = change.position
 
                                     // Animate a ripple to show the user that their press
@@ -611,6 +618,8 @@ private fun Modifier.pinPadButtonInput(
                                     onPointerDown()
                                 }
 
+                                if (change.id != pressedPointer) return@fastForEach
+
                                 if (change.positionChanged()) {
                                     if (!movedTooFar) {
                                         val distanceMoved =
@@ -632,19 +641,21 @@ private fun Modifier.pinPadButtonInput(
                                     }
                                 }
 
-                                if (change.changedToUp()) {
+                                if (!change.pressed) {
                                     if (!movedTooFar && !longClicked) {
-                                        // The held pointer was released before the long click
-                                        // occurred and wasn't moved too far. This is an actual
-                                        // click.
+                                        // A cancelled gesture can deliver an already-consumed up.
                                         longClickJob?.cancel()
+                                        val clicked = change.changedToUp()
                                         downInteraction?.let {
-                                            launch {
-                                                interactionSource.emit(PressInteraction.Release(it))
-                                            }
+                                            val end =
+                                                if (clicked) PressInteraction.Release(it)
+                                                else PressInteraction.Cancel(it)
+                                            launch { interactionSource.emit(end) }
                                         }
-                                        onClicked()
+                                        if (clicked) clickOnDown?.invoke()
                                     }
+                                    pressedPointer = null
+                                    clickOnDown = null
                                 }
 
                                 change.consume()

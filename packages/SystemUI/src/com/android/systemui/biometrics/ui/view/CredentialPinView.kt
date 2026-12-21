@@ -16,6 +16,8 @@
 
 package com.android.systemui.biometrics.ui.view
 
+import android.app.admin.DevicePolicyManager
+import android.ext.settings.PinScramblingSettings
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.android.systemui.Flags.focusAnythingOnBouncer2
 import com.android.systemui.bouncer.ui.viewmodel.ActionButtonAppearance
 import com.android.systemui.bouncer.ui.viewmodel.PinBouncerButton
+import com.android.systemui.bouncer.ui.viewmodel.PinPadLayout
 import com.android.systemui.res.R
 import kotlinx.coroutines.launch
 
@@ -64,7 +67,7 @@ fun CredentialPinView(
     onSuccess: (ByteArray) -> Unit,
     onPinPress: () -> Unit,
     isVisible: Boolean,
-    digitMap: IntArray,
+    userId: Int,
     isPinEnhancedPrivacyEnabled: Boolean,
     error: String = "",
     isKeyboardConnected: Boolean = false,
@@ -80,9 +83,13 @@ fun CredentialPinView(
     val view = LocalView.current
     val context = LocalContext.current
     val accessibilityManager = remember(context) { AccessibilityManager.getInstance(context) }
+    var digitMap by remember(userId) {
+        mutableStateOf(PinPadLayout(PinScramblingSettings.PRIMARY_PIN.get(context, userId)))
+    }
+    val displayedMap = digitMap
 
     val addDigit = { digit: String, playHaptic: Boolean, isPinEnhancedPrivacyEnabled: Boolean ->
-        if (pinText.length < android.app.admin.DevicePolicyManager.MAX_PASSWORD_LENGTH) {
+        if (!isSubmitting && pinText.length < DevicePolicyManager.MAX_PASSWORD_LENGTH) {
             view.notifyPinTextChanged(
                 accessibilityManager = accessibilityManager,
                 previousLength = pinText.length,
@@ -90,6 +97,7 @@ fun CredentialPinView(
                 addedDigit = digit,
             )
             pinText += digit
+            digitMap = digitMap.afterEdit()
             if (playHaptic) {
                 onPinPress()
             }
@@ -97,13 +105,14 @@ fun CredentialPinView(
     }
 
     val deleteDigit = { playHaptic: Boolean, isPinEnhancedPrivacyEnabled: Boolean ->
-        if (pinText.isNotEmpty()) {
+        if (!isSubmitting && pinText.isNotEmpty()) {
             view.notifyPinTextChanged(
                 accessibilityManager = accessibilityManager,
                 isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
                 previousLength = pinText.length,
             )
             pinText = pinText.dropLast(1)
+            digitMap = digitMap.afterEdit()
             if (playHaptic) {
                 onPinPress()
             }
@@ -163,8 +172,9 @@ fun CredentialPinView(
                             if (focusAnythingOnBouncer2()) {
                                 val focusedDigitButton = focusedButton as? PinBouncerButton.Digit
                                 if (focusedDigitButton != null) {
+                                    if (displayedMap !== digitMap) return@onKeyEvent true
                                     addDigit(
-                                        focusedDigitButton.digit.toString(),
+                                        displayedMap[focusedDigitButton.position].toString(),
                                         /* playHaptic = */ true,
                                         isPinEnhancedPrivacyEnabled,
                                     )
@@ -205,7 +215,11 @@ fun CredentialPinView(
         )
 
         CredentialPinPad(
-            onDigitClick = { digit -> addDigit(digit, /* playHaptic= */ true, isPinEnhancedPrivacyEnabled) },
+            onDigitClick = { digit ->
+                if (displayedMap === digitMap) {
+                    addDigit(digit, /* playHaptic= */ true, isPinEnhancedPrivacyEnabled)
+                }
+            },
             onDeleteClick = { deleteDigit(/* playHaptic= */ true, isPinEnhancedPrivacyEnabled) },
             onEnterClick = {
                 if (pinText.isNotEmpty()) {
@@ -215,7 +229,7 @@ fun CredentialPinView(
             },
             isInputEnabled = isVisible && !isSubmitting,
             deleteButtonAppearance = ActionButtonAppearance.Shown,
-            digitMap = digitMap,
+            digitMap = displayedMap,
             isDigitButtonAnimationEnabled = !isPinEnhancedPrivacyEnabled,
             onButtonFocusChanged = { button, isFocused ->
                 if (isFocused) {

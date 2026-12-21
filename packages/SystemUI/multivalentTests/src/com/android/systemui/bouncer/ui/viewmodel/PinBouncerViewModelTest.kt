@@ -18,6 +18,7 @@ package com.android.systemui.bouncer.ui.viewmodel
 
 import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
+import android.provider.Settings
 import android.view.KeyEvent.KEYCODE_0
 import android.view.KeyEvent.KEYCODE_4
 import android.view.KeyEvent.KEYCODE_A
@@ -80,12 +81,22 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     private var isInputEnabled: Boolean by mutableStateOf(true)
     private val onIntentionalUserInputMock: () -> Unit = mock()
 
-    private val underTest by lazy {
+    private val underTest by lazy { createViewModel(AuthenticationMethodModel.Pin) }
+
+    private fun createViewModel(method: AuthenticationMethodModel) =
         kosmos.pinBouncerViewModelFactory.create(
             isInputEnabled = { isInputEnabled },
             onIntentionalUserInput = onIntentionalUserInputMock,
-            authenticationMethod = AuthenticationMethodModel.Pin,
+            authenticationMethod = method,
             bouncerHapticPlayer = kosmos.bouncerHapticPlayer,
+        )
+
+    private fun setScrambling(key: String, enabled: Boolean) {
+        Settings.Secure.putIntForUser(
+            context.contentResolver,
+            key,
+            if (enabled) 1 else 0,
+            kosmos.selectedUserInteractor.getSelectedUserId(),
         )
     }
 
@@ -258,6 +269,73 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     private fun PinBouncerViewModel.inputPin(digits: IntArray) {
         digits.forEach { onPinButtonClicked(it) }
         this.onAuthenticateButtonClicked()
+    }
+
+    @Test
+    fun scrambling_respectsEachSettingAndOnlyAdvancesOnEdits() {
+        val settings =
+            mapOf(
+                AuthenticationMethodModel.Pin to Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY,
+                AuthenticationMethodModel.BiometricSecondFactorPin to
+                    Settings.Secure.SCRAMBLE_PIN_LAYOUT_SECONDARY,
+                AuthenticationMethodModel.Sim to Settings.Secure.SCRAMBLE_SIM_PIN_LAYOUT,
+            )
+        for ((method, key) in settings) {
+            settings.values.forEach { setScrambling(it, it == key) }
+            val model = createViewModel(method)
+            val initial = model.digitMap
+            model.onBackspaceButtonClicked()
+            model.onDigitButtonDown()
+            assertThat(model.digitMap).isSameInstanceAs(initial)
+
+            val digit = initial[0]
+            model.onPinButtonClicked(digit)
+            val first = model.digitMap
+            assertThat(first).isNotSameInstanceAs(initial)
+            model.onPinButtonClicked(digit)
+            val second = model.digitMap
+            assertThat(second).isNotSameInstanceAs(first)
+            assertThat(model.pinInput.value.getPin()).containsExactly(digit, digit)
+            assertThat((0..9).map { second[it] }.sorted()).isEqualTo((0..9).toList())
+
+            model.onBackspaceButtonClicked()
+            val afterDelete = model.digitMap
+            assertThat(afterDelete).isNotSameInstanceAs(second)
+            model.onBackspaceButtonLongPressed()
+            assertThat(model.digitMap).isNotSameInstanceAs(afterDelete)
+            assertThat(model.pinInput.value.isEmpty()).isTrue()
+
+            setScrambling(key, false)
+            val standard = createViewModel(method)
+            val fixed = standard.digitMap
+            standard.onPinButtonClicked(0)
+            assertThat(standard.digitMap).isSameInstanceAs(fixed)
+            assertThat((0..9).map { fixed[it] }).isEqualTo((0..9).toList())
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FOCUS_ANYTHING_ON_BOUNCER_2)
+    fun scrambling_enterUsesDisplayedPosition_numberKeysStayLiteral() {
+        setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+        val model = createViewModel(AuthenticationMethodModel.Pin)
+        model.onButtonFocusChanged(PinBouncerButton.Digit(0), isFocused = true)
+        val first = model.digitMap[0]
+        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+        // A second Enter before the new labels have been composed must be ignored.
+        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+        assertThat(model.pinInput.value.getPin()).containsExactly(first)
+        val second = model.digitMap[0]
+        model.onLayoutDisplayed(model.digitMap)
+        model.onKeyEvent(KeyEventType.KeyUp, KEYCODE_ENTER)
+        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_4)
+        model.onKeyEvent(KeyEventType.KeyDown, KEYCODE_NUMPAD_0)
+        val beforeLockout = model.digitMap
+        isInputEnabled = false
+        model.onPinButtonClicked(1)
+        model.onBackspaceButtonClicked()
+        assertThat(model.digitMap).isSameInstanceAs(beforeLockout)
+        assertThat(model.pinInput.value.getPin()).containsExactly(first, second, 4, 0).inOrder()
     }
 
     @Test
@@ -491,6 +569,9 @@ class PinBouncerViewModelTest : SysuiTestCase() {
     @Test
     fun onPinButtonClicked_whenInputSameLengthAsHintedPin_ignoresClick() =
         kosmos.runTest {
+            setScrambling(Settings.Secure.SCRAMBLE_PIN_LAYOUT_PRIMARY, true)
+            val underTest = createViewModel(AuthenticationMethodModel.Pin)
+            underTest.activateIn(testScope)
             val pin by collectLastValue(underTest.pinInput.map { it.getPin() })
             fakeAuthenticationRepository.setAutoConfirmFeatureEnabled(true)
             val hintedPinLength by collectLastValue(underTest.hintedPinLength)
@@ -509,9 +590,11 @@ class PinBouncerViewModelTest : SysuiTestCase() {
             // This one should be ignored because the user has already entered a number of digits
             // that's equal to the length of the hinting PIN length. It should result in a PIN
             // that's exactly the same length as the hinting PIN length.
+            val beforeRejectedClick = underTest.digitMap
             underTest.onPinButtonClicked(FakeAuthenticationRepository.HINTING_PIN_LENGTH + 1)
             runCurrent()
 
+            assertThat(underTest.digitMap).isSameInstanceAs(beforeRejectedClick)
             assertThat(pin)
                 .isEqualTo(
                     buildList {

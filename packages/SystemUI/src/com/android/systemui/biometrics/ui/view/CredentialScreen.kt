@@ -17,7 +17,6 @@
 package com.android.systemui.biometrics.ui.view
 
 import android.content.pm.PackageManager
-import android.ext.settings.PinScramblingSettings
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.hardware.biometrics.PromptInfo
@@ -201,13 +200,6 @@ fun CredentialScreen(
                             val context = androidx.compose.ui.platform.LocalContext.current
 
                             val userId = header.user.deviceCredentialOwnerId
-                            val digitMap = androidx.compose.runtime.remember(userId) {
-                                val arr = IntArray(10) { i -> i }
-                                if (PinScramblingSettings.PRIMARY_PIN.get(context, userId)) {
-                                    arr.shuffle()
-                                }
-                                arr
-                            }
                             val isPinEnhancedPrivacyEnabled =
                                 androidx.compose.runtime.remember(userId) {
                                     LockPatternUtils(context).isPinEnhancedPrivacyEnabled(userId)
@@ -217,7 +209,7 @@ fun CredentialScreen(
                                 onSuccess = { credential -> handleSuccess(credential) },
                                 onPinPress = viewModel::performPinPressFeedback,
                                 isVisible = currentView == BiometricPromptView.CREDENTIAL,
-                                digitMap = digitMap,
+                                userId = userId,
                                 isPinEnhancedPrivacyEnabled = isPinEnhancedPrivacyEnabled,
                                 error = errorMessage,
                                 isKeyboardConnected = isKeyboardConnected,
