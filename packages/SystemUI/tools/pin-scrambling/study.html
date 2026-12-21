@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>PIN keypad comparison</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; background: #101516;
+          color: #f0f5f5; --accent: #98e7ce; --muted: #b6c7c7; --surface: #263234 }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center }
+  main { width: min(100vw, 27rem); padding: 1rem 1.25rem; font-variant-numeric: tabular-nums }
+  h1 { font-size: 2rem; line-height: 1.14; letter-spacing: -.025em; margin: .5rem 0 1rem }
+  p { color: var(--muted); margin: .9rem 0 }
+  strong { color: #fff }
+  small { display: block; color: var(--accent); text-transform: uppercase;
+          letter-spacing: .12em; font-size: .75rem; font-weight: 650 }
+  button { font: inherit; cursor: pointer; border: 0; color: inherit; background: var(--surface);
+           border-radius: 2rem; padding: .85rem 1rem; touch-action: manipulation }
+  button:focus-visible { outline: .2rem solid #ffca84; outline-offset: 2px }
+  button:active { filter: brightness(1.35) }
+  .primary { width: 100%; background: var(--accent); color: #083529; font-weight: 650; margin-top: .7rem }
+  .summary { border-top: 1px solid #405152; border-bottom: 1px solid #405152; margin: 1.25rem 0 }
+  #trial { text-align: center }
+  #target { letter-spacing: .21em; padding-left: .21em; font-size: 2.6rem; margin: .65rem 0 }
+  #progress { color: var(--accent); letter-spacing: .55em; padding-left: .55em; font-size: 1rem }
+  #keys { width: min(100%, 44svh, 19.5rem); min-width: 12rem; margin: 1rem auto 0;
+          display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem }
+  #keys button { padding: 0; aspect-ratio: 1; border-radius: 50%; font-size: 1.9rem }
+  #keys .delete { color: var(--accent); background: transparent; font-size: 1.5rem }
+  table { width: 100%; border-collapse: collapse; font-size: .91rem }
+  th, td { text-align: right; padding: .45rem 0; border-bottom: 1px solid #405152 }
+  th:first-child { text-align: left; font-weight: 450 }
+  thead, #results b { color: var(--accent) }
+  #results p { font-size: .9rem }
+  [hidden] { display: none }
+</style>
+<main>
+  <section id="intro">
+    <small>Keypad study · 16 entries</small>
+    <h1>Does shuffling change your tapping rhythm?</h1>
+    <p>Compare two keypads. One shuffles at the start of each code. The other also shuffles
+       after each digit or deletion.</p>
+    <div class="summary">
+      <p><strong>Use only the six digits shown.</strong> Never enter a real PIN.</p>
+      <p>Use the same finger throughout. Tap at your normal pace. You can delete a digit
+         before the sixth tap, which submits the code.</p>
+    </div>
+    <p>Results stay in this tab. Nothing is saved or sent. Reload to erase the session.</p>
+    <button class="primary" id="start">Start comparison</button>
+  </section>
+  <section id="trial" hidden>
+    <small id="mode"></small>
+    <h1 id="target" tabindex="-1"></h1>
+    <div id="progress" role="status"></div>
+    <div id="keys"></div>
+  </section>
+  <section id="pause" hidden>
+    <small id="count"></small>
+    <h1 id="feedback" role="status"></h1>
+    <p id="upcoming"></p>
+    <button class="primary" id="next">Next code</button>
+  </section>
+  <section id="results" hidden>
+    <small>Session complete</small>
+    <h1 tabindex="-1">Your results</h1>
+    <p id="order"></p>
+    <table>
+      <thead><tr><th>Shuffle</th><th>Per code</th><th>Per digit</th></tr></thead>
+      <tbody id="metrics"></tbody>
+    </table>
+    <p><b>Gap difference</b> is the mean gap between different digits minus the mean gap
+       between repeated digits. A value closer to zero means more similar average timing.</p>
+    <p>Only correct entries without deletes count toward timing gaps and first tries.
+       Entry time includes all attempts, from code display to submission. A dash means
+       there was no sample.</p>
+    <p>This short browser exercise cannot establish protection on a phone.</p>
+    <button class="primary" id="again">Clear results and restart</button>
+  </section>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const labels = ["Shuffle per code", "Shuffle per digit"];
+const buttons = [];
+let plan, scores, current, target, matches, gaps, deletes, startTime, lastTap;
+
+function show(id) {
+  for (const section of document.querySelectorAll("section")) section.hidden = section.id !== id;
+}
+
+// Rejection sampling keeps each Fisher-Yates choice uniform, including the current position.
+function shuffled(values) {
+  const byte = new Uint8Array(1);
+  for (let n = values.length; n > 1; n--) {
+    do { crypto.getRandomValues(byte); } while (byte[0] >= 256 - (256 % n));
+    const j = byte[0] % n;
+    [values[n - 1], values[j]] = [values[j], values[n - 1]];
+  }
+  return values;
+}
+
+function makePlan() {
+  // Each mask and its complement balance repeats at each of the five transition positions.
+  const masks = ["01010", "10010", "01001", "00101"];
+  const inverse = masks.map(mask => mask.replace(/[01]/g, bit => bit === "1" ? "0" : "1"));
+  const [a, b] = shuffled([0, 1]);
+  const [first, second] = shuffled([masks, inverse]);
+  const block = (mode, patterns) => shuffled([...patterns]).map(mask => ({ mode, mask }));
+  return [...block(a, first), ...block(b, first), ...block(b, second), ...block(a, second)];
+}
+
+function makeTarget(mask) {
+  const digits = shuffled([..."0123456789"]);
+  let code = digits.pop();
+  for (const bit of mask) code += bit === "1" ? code.at(-1) : digits.pop();
+  return code;
+}
+
+// Group 0 measures changes, group 1 repeats. Keep running totals instead of a tap history.
+function emptyGroups() {
+  return [{ sum: 0, count: 0 }, { sum: 0, count: 0 }];
+}
+
+function shuffleKeys() {
+  const digits = shuffled([..."0123456789"]);
+  buttons.forEach((button, i) => button.textContent = digits[i]);
+}
+
+function displayProgress() {
+  byId("progress").textContent = "●".repeat(matches.length) + "○".repeat(6 - matches.length);
+  byId("progress").setAttribute("aria-label", matches.length + " of 6 digits entered");
+}
+
+function begin() {
+  const { mode, mask } = plan[current];
+  target = makeTarget(mask);
+  matches = [];
+  gaps = emptyGroups();
+  deletes = 0;
+  byId("mode").textContent = (current + 1) + " / " + plan.length + " · " + labels[mode];
+  byId("target").textContent = target;
+  byId("target").setAttribute("aria-label", [...target].join(" "));
+  displayProgress();
+  shuffleKeys();
+  show("trial");
+  byId("target").focus();
+  startTime = performance.now();
+}
+
+function tap(digit) {
+  const now = performance.now();
+  const { mode, mask } = plan[current];
+  if (matches.length > 0 && deletes === 0) {
+    const group = gaps[mask[matches.length - 1]];
+    group.sum += now - lastTap;
+    group.count++;
+  }
+  lastTap = now;
+  matches.push(digit === target[matches.length]);
+  if (matches.length < 6) {
+    if (mode === 1) shuffleKeys();
+    displayProgress();
+    return;
+  }
+
+  const score = scores[mode];
+  const correct = matches.every(Boolean);
+  score.entries++;
+  score.duration += now - startTime;
+  score.deletes += deletes;
+  if (!correct) score.errors++;
+  if (correct && deletes === 0) {
+    score.first++;
+    gaps.forEach((group, i) => {
+      score.transitions[i].sum += group.sum;
+      score.transitions[i].count += group.count;
+    });
+  }
+  matches = gaps = target = lastTap = startTime = null;
+  byId("target").textContent = "";
+  byId("target").removeAttribute("aria-label");
+  current++;
+  if (current === plan.length) {
+    finish();
+  } else {
+    byId("count").textContent = current + " of " + plan.length + " complete";
+    byId("feedback").textContent = correct ? "Code matched" : "Code did not match";
+    byId("upcoming").textContent = "Up next · " + labels[plan[current].mode];
+    show("pause");
+    byId("next").focus();
+  }
+}
+
+function finish() {
+  byId("order").textContent = "Blocks of four · " +
+    plan.filter((_, i) => i % 4 === 0).map(({mode}) => mode ? "digit" : "code").join(" → ");
+  const metrics = byId("metrics");
+  metrics.replaceChildren();
+  function row(name, value) {
+    const tr = metrics.insertRow();
+    tr.appendChild(document.createElement("th")).textContent = name;
+    for (const score of scores) tr.insertCell().textContent = value(score);
+  }
+  const mean = group => group.sum / group.count;
+  const ms = n => Number.isFinite(n) ? Math.round(n) + " ms" : "—";
+  row("Repeat gap", s => ms(mean(s.transitions[1])));
+  row("Different gap", s => ms(mean(s.transitions[0])));
+  row("Gap difference", s => ms(mean(s.transitions[0]) - mean(s.transitions[1])));
+  row("Mean entry time", s => (s.duration / s.entries / 1000).toFixed(2) + " s");
+  row("First try", s => s.first + " / " + s.entries);
+  row("Wrong codes", s => s.errors);
+  row("Deletes", s => s.deletes);
+  show("results");
+  byId("results").querySelector("h1").focus();
+}
+
+for (let i = 0; i < 10; i++) {
+  if (i === 9) {
+    const del = document.createElement("button");
+    del.className = "delete";
+    del.textContent = "⌫";
+    del.setAttribute("aria-label", "Delete last digit");
+    del.onclick = () => {
+      if (matches.length) {
+        matches.pop();
+        deletes++;
+        if (plan[current].mode === 1) shuffleKeys();
+        displayProgress();
+      }
+    };
+    byId("keys").append(del);
+  }
+  const button = document.createElement("button");
+  button.onclick = () => tap(button.textContent);
+  buttons.push(button);
+  byId("keys").append(button);
+}
+
+byId("start").onclick = () => {
+  plan = makePlan();
+  scores = labels.map(() => ({
+    entries: 0, duration: 0, first: 0, errors: 0, deletes: 0,
+    transitions: emptyGroups(),
+  }));
+  current = 0;
+  begin();
+};
+byId("next").onclick = begin;
+byId("again").onclick = () => {
+  scores = plan = null;
+  byId("metrics").replaceChildren();
+  byId("order").textContent = "";
+  show("intro");
+  byId("start").focus();
+};
+</script>
+</html>
